@@ -373,6 +373,8 @@ def test_huge_json_integer_is_clean(tmp_path: Path) -> None:
         {"scripts": []},
         {"relations": {"depends": [{"name": "a", "alternatives": False}]}},
         {"files": [{"path": "/d", "kind": "dir"}, {"path": "./d", "kind": "dir"}]},
+        {"x": [[[]]]},
+        {"relations": {"depends": [{"name": "a", "evil": 1}]}},
     ],
 )
 def test_manifest_containers_are_strict(tmp_path: Path, extra: dict[str, object]) -> None:

@@ -478,7 +478,7 @@ def _bool(m: dict[str, Any], key: str) -> bool:
 
 
 def _dep_from(j: Any, depth: int = 0) -> Dependency:
-    if not isinstance(j, dict) or depth > 4:
+    if not isinstance(j, dict) or depth > 4 or not set(j) <= _DEP_KEYS:
         raise _Bad(f"{MANIFEST}: bad dependency entry")
     alts = j.get("alternatives", [])
     if not isinstance(alts, list):
@@ -531,9 +531,20 @@ def _file_from(j: Any, on_disk: dict[str, FileEntry]) -> FileEntry:
     )
 
 
+_MANIFEST_KEYS = {
+    "transpose_manifest", "name", "version", "release", "epoch", "arch", "summary",
+    "description", "license", "url", "maintainer", "vendor", "group", "relations",
+    "scripts", "files", "source_format",
+}  # fmt: skip
+_DEP_KEYS = {"name", "op", "version", "alternatives"}
+
+
 def _from_manifest(m: Any, staging: Path, on_disk: dict[str, FileEntry]) -> Package:
     if not isinstance(m, dict):
         raise _Bad(f"{MANIFEST} must be a JSON object")
+    unknown = set(m) - _MANIFEST_KEYS
+    if unknown:  # version 1 is ours and closed: unknown keys mean a foreign or forged file
+        raise _Bad(f"{MANIFEST}: unknown keys {sorted(unknown)[:5]}")
     version = m.get("transpose_manifest")
     if type(version) is not int or version != 1:
         raise _Bad(f"{MANIFEST}: unknown manifest version {m.get('transpose_manifest')!r}")
