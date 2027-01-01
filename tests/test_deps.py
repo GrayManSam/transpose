@@ -463,3 +463,37 @@ def test_tarball_source_searches_every_family() -> None:
     _pkg, rows = _map(Format.TARBALL, [D("libc6", ">=", "2.34"), D("openssl-libs")], "arch:rolling")
     assert rows["libc6 >= 2.34"].target == D("glibc", ">=", "2.34")
     assert rows["openssl-libs"].how == "table"
+
+
+# `rpm -q --requires tree` on Fedora 43 (tree-2.2.1-2.fc43.x86_64), verbatim
+TREE_FC43_REQUIRES = """\
+libc.so.6()(64bit)
+libc.so.6(GLIBC_2.14)(64bit)
+libc.so.6(GLIBC_2.2.5)(64bit)
+libc.so.6(GLIBC_2.28)(64bit)
+libc.so.6(GLIBC_2.3)(64bit)
+libc.so.6(GLIBC_2.3.4)(64bit)
+libc.so.6(GLIBC_2.33)(64bit)
+libc.so.6(GLIBC_2.34)(64bit)
+libc.so.6(GLIBC_2.38)(64bit)
+libc.so.6(GLIBC_2.4)(64bit)
+libc.so.6(GLIBC_ABI_DT_RELR)(64bit)
+rpmlib(CompressedFileNames) <= 3.0.4-1
+rpmlib(FileDigests) <= 4.6.0-1
+rpmlib(PayloadFilesHavePrefix) <= 4.0-1
+rpmlib(PayloadIsZstd) <= 5.4.18-1
+rtld(GNU_HASH)
+"""
+
+
+@pytest.mark.parametrize("to", ["ubuntu:24.04", "arch:rolling", "debian:13"])
+def test_real_fedora_requires_map_without_leftovers(to: str) -> None:
+    deps = []
+    for line in TREE_FC43_REQUIRES.splitlines():
+        name, _, rest = line.partition(" ")
+        op, _, version = rest.partition(" ")
+        deps.append(D(name, op, version))
+    _pkg, rows = _map(Format.RPM, deps, to)
+    left = [k for k, r in rows.items() if r.how in ("unmapped", "missing", "identity")]
+    assert left == []
+    assert rows["rtld(GNU_HASH)"].how == "dropped"

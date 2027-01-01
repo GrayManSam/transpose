@@ -6,8 +6,8 @@
     "mint:22": "ubuntu:24.04"
   },
   "drop_prefixes": {
-    "_source": "rpm-internal dependencies: rpmlib(...) names rpm features the building rpm used, config(...) ties a package to its own %config files (rpm.org docs, 'Dependencies' / 'More on Dependencies'). They mean nothing to another package manager.",
-    "names": ["rpmlib(", "config("]
+    "_source": "rpm-internal dependencies: rpmlib(...) names rpm features the building rpm used, config(...) ties a package to its own %config files (rpm.org docs, 'Dependencies' / 'More on Dependencies'). They mean nothing to another package manager. rtld(...) is added by rpm's ELF dependency generator (rpm tools/elfdeps.c: rtld(GNU_HASH) for objects that carry only a GNU hash table) and provided by glibc itself; every glibc target's loader has it.",
+    "names": ["rpmlib(", "config(", "rtld("]
   },
   "drop_when_leaving": {
     "_source": "Packages that are part of a format's own machinery: dpkg and debconf (Debian Policy ch. 3.9.1 'Prompting in maintainer scripts' names debconf / debconf-2.0 as the configuration interface) exist only on dpkg systems; rpm only on rpm systems.",
