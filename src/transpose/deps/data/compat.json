@@ -1,5 +1,5 @@
 {
-  "_source": "Hand-curated data for compat.assess. Tool names are the package-management and service-setup commands of each family (dnf/yum/rpm: rpm.org, fedoraproject docs; zypper: openSUSE; apt/dpkg helpers: Debian Policy and debhelper; pacman: archlinux.org; apk: Alpine wiki). 'native' lists the mapping families where a call is expected; a scriptlet call is flagged when the target's family is not listed. systemctl preset is always flagged: presets are distro policy.",
+  "_source": "Hand-curated data for compat.assess. Tool names are the package-management and service-setup commands of each family (dnf/yum/rpm: rpm.org, fedoraproject docs; zypper: openSUSE; apt/dpkg helpers: Debian Policy and debhelper; pacman: archlinux.org; apk: Alpine wiki). 'native' lists the mapping families where a call is expected; a scriptlet call is flagged when the target's family is not listed. systemctl preset is always flagged: presets are distro policy. update-alternatives is native to Debian (dpkg), openSUSE (its packaging guidelines, 'Packaging alternatives', use it) and Fedora/RHEL (the alternatives package, built from chkconfig, ships /usr/sbin/update-alternatives as a symlink to alternatives; checked with rpm -qf on Fedora 43: alternatives-1.33-3.fc43).",
   "tools": [
     {"name": "dnf", "pattern": "dnf", "native": ["fedora"]},
     {"name": "yum", "pattern": "yum", "native": ["fedora"]},
@@ -9,7 +9,7 @@
     {"name": "apt", "pattern": "apt(-get|-cache|-key)?", "native": ["debian"]},
     {"name": "dpkg", "pattern": "dpkg(-[a-z-]+)?", "native": ["debian"]},
     {"name": "debhelper scripts", "pattern": "(deb-systemd-helper|deb-systemd-invoke|invoke-rc\\.d|update-rc\\.d|db_[a-z_]+)", "native": ["debian"]},
-    {"name": "update-alternatives", "pattern": "update-alternatives", "native": ["debian"]},
+    {"name": "update-alternatives", "pattern": "update-alternatives", "native": ["debian", "fedora", "suse"]},
     {"name": "pacman", "pattern": "pacman(-key)?", "native": ["arch"]},
     {"name": "apk", "pattern": "apk", "native": ["alpine"]},
     {"name": "systemctl preset", "pattern": "systemctl(\\s+--?[\\w=-]+)*\\s+preset(-all)?", "native": []}

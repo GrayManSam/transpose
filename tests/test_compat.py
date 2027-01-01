@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.test_deps_elfgen import EM_AARCH64, build_elf
+from tests.test_deps_elfgen import EM_AARCH64, EM_S390, build_elf
 from transpose import compat, distros
 from transpose.compat import Report, Verdict
 from transpose.deps import map_relations
@@ -124,6 +124,13 @@ def test_interpreter_dependency_missing_then_present(tmp_path: Path) -> None:
     yellow = _titles(_assess(ok, "debian:12"), Verdict.YELLOW)
     assert not any(t.startswith("Uses ") for t in yellow)
 
+    # bash is Essential on Debian: present everywhere, no dependency needed.
+    sh = _pkg(tmp_path / "sh", {"/usr/bin/b": b"#!/bin/bash\n"}, arch="noarch")
+    assert not any(t.startswith("Uses ") for t in _titles(_assess(sh, "debian:12"), Verdict.YELLOW))
+    assert "Uses bash but does not depend on it" in _titles(
+        _assess(sh, "arch:rolling"), Verdict.YELLOW
+    )
+
 
 SCRIPT = """set -e
 # rpm -q in a comment is fine
@@ -146,8 +153,15 @@ def test_scriptlets_calling_source_tools_are_yellow_with_lines(tmp_path: Path) -
     # Debian's own tools are expected on a Debian target.
     assert not any("update-alternatives" in t or "dpkg" in t for t in found)
     on_fedora = _titles(_assess(pkg, "fedora:43"), Verdict.YELLOW)
-    assert any("update-alternatives" in t for t in on_fedora)
     assert not any(t.startswith("post_install calls rpm,") for t in on_fedora)
+    # update-alternatives ships with dpkg, openSUSE and Fedora's alternatives package.
+    for native in ("fedora:43", "opensuse:tumbleweed"):
+        assert not any(
+            "update-alternatives" in t for t in _titles(_assess(pkg, native), Verdict.YELLOW)
+        )
+    assert any(
+        "update-alternatives" in t for t in _titles(_assess(pkg, "arch:rolling"), Verdict.YELLOW)
+    )
 
 
 def test_clean_scriptlets_are_green(tmp_path: Path) -> None:
@@ -165,7 +179,7 @@ def test_mapping_findings(tmp_path: Path) -> None:
     yellow = _titles(report, Verdict.YELLOW)
     assert "1 dependencies kept under their original names" in yellow
     assert "1 libraries the binaries need have no known target package" in yellow
-    assert "Format-internal dependencies removed" in _titles(report, Verdict.GREEN)
+    assert "Dependencies not needed on the target removed" in _titles(report, Verdict.GREEN)
     same = _pkg(tmp_path / "s", {}, arch="noarch", fmt=Format.DEB, deps=[Dependency("odd")])
     assert not _titles(_assess(same, "debian:12"), Verdict.YELLOW)
 
@@ -174,6 +188,33 @@ def test_unreadable_elf_is_reported(tmp_path: Path) -> None:
     broken = build_elf()[:40]  # ELF magic, header cut short
     report = _assess(_pkg(tmp_path, {"/usr/bin/app": broken}), "fedora:43")
     assert "Could not read a file of the payload" in _titles(report, Verdict.YELLOW)
+    # Nothing was read, so nothing is known about compiled code.
+    assert "No compiled code" not in _titles(report, Verdict.GREEN)
+
+
+def test_firmware_and_object_files_are_not_judged_as_binaries(tmp_path: Path) -> None:
+    files = {
+        "/usr/lib/firmware/dsp.elf": build_elf(bits=32, little=False, machine=EM_S390),
+        "/usr/lib/x/mod.o": build_elf(machine=EM_AARCH64, elf_type=1),  # ET_REL
+    }
+    report = _assess(_pkg(tmp_path, files, arch="noarch"), "debian:12")
+    assert report.verdict is Verdict.YELLOW
+    assert "Contains aarch64, s390 firmware or object files" in _titles(report, Verdict.YELLOW)
+    assert "No compiled code" not in _titles(report, Verdict.GREEN)
+    # An executable for the wrong CPU outside firmware dirs is still RED.
+    exe = {"/usr/bin/app": build_elf(machine=EM_AARCH64, elf_type=2)}  # ET_EXEC
+    assert "Binaries are for aarch64, the package says x86_64" in _titles(
+        _assess(_pkg(tmp_path / "e", exe), "fedora:43"), Verdict.RED
+    )
+
+
+def test_negative_relations_left_out_are_yellow(tmp_path: Path) -> None:
+    pkg = _pkg(tmp_path, {}, arch="noarch")
+    pkg.relations = {Relation.CONFLICTS: [Dependency("openssl-libs", ">=", "1:3.2")]}
+    report = _assess(pkg, "debian:12")
+    found = {f.title: f.detail for f in report.findings if f.verdict is Verdict.YELLOW}
+    assert found["1 conflicts/breaks/replaces left out"] == "conflicts openssl-libs >= 1:3.2"
+    assert not any("no equivalent" in t for t in found)
 
 
 def test_verdict_is_the_worst_finding() -> None:

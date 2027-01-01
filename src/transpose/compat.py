@@ -19,7 +19,7 @@ from functools import cache
 from importlib import resources
 from typing import Any
 
-from .deps import ElfFile, MappingResult, scan_payload
+from .deps import NEGATIVE, ElfFile, MappingResult, scan_payload
 from .deps.elf import version_key
 from .deps.tables import tables
 from .distros import Distro, canonical_arch
@@ -88,8 +88,8 @@ def assess(pkg: Package, target: Distro, mapping: list[MappingResult]) -> Report
     elves, problems = scan_payload(pkg)
     for problem in problems:
         report.add(Verdict.YELLOW, "Could not read a file of the payload", problem)
-    _check_arch(report, pkg, elves)
-    _check_libc(report, target, elves)
+    _check_arch(report, pkg, elves, problems)
+    _check_libc(report, target, [e for e in elves if e.runs])
     _check_mapping(report, mapping, foreign=pkg.source_format is not target.format)
     _check_interpreters(report, pkg, target)
     _check_scripts(report, pkg, target)
@@ -98,24 +98,38 @@ def assess(pkg: Package, target: Distro, mapping: list[MappingResult]) -> Report
     return report
 
 
-def _check_arch(report: Report, pkg: Package, elves: list[ElfFile]) -> None:
+def _check_arch(report: Report, pkg: Package, elves: list[ElfFile], problems: list[str]) -> None:
     arch = canonical_arch(pkg.arch)
     if not elves:
+        if not problems:  # unread files may well be binaries
+            report.add(
+                Verdict.GREEN,
+                "No compiled code",
+                "Script-only or data package: it does not depend on the C library or the CPU.",
+            )
+        return
+
+    def foreign(runs: bool) -> tuple[list[str], str]:
+        odd = [e for e in elves if e.runs is runs and e.info.arch != arch]
+        machines = sorted({e.info.arch or f"unknown machine {e.info.machine}" for e in odd})
+        return sorted({e.path for e in odd}), ", ".join(machines)
+
+    wrong, found = foreign(True)
+    if wrong:
+        if arch == "noarch":
+            title = f"Package says noarch but contains {found} binaries"
+        else:
+            title = f"Binaries are for {found}, the package says {arch}"
+        report.add(Verdict.RED, title, _short(wrong), "Use a build for the right architecture.")
+    # Firmware and object files are not run by this CPU: a foreign one needs a look, no more.
+    other, found = foreign(False)
+    if other:
         report.add(
-            Verdict.GREEN,
-            "No compiled code",
-            "Script-only or data package: it does not depend on the C library or the CPU.",
+            Verdict.YELLOW,
+            f"Contains {found} firmware or object files",
+            _short(other),
+            "The CPU does not run these; check they are meant for a device or another system.",
         )
-        return
-    wrong = sorted({e.path for e in elves if e.info.arch != arch})
-    if not wrong:
-        return
-    found = sorted({e.info.arch or f"unknown machine {e.info.machine}" for e in elves})
-    if arch == "noarch":
-        title = f"Package says noarch but contains {', '.join(found)} binaries"
-    else:
-        title = f"Binaries are for {', '.join(found)}, the package says {arch}"
-    report.add(Verdict.RED, title, _short(wrong), "Use a build for the right architecture.")
 
 
 def _check_libc(report: Report, target: Distro, elves: list[ElfFile]) -> None:
@@ -161,7 +175,24 @@ def _check_libc(report: Report, target: Distro, elves: list[ElfFile]) -> None:
 
 def _check_mapping(report: Report, mapping: list[MappingResult], *, foreign: bool) -> None:
     def names(how: str) -> list[str]:
-        return sorted({str(m.source) for m in mapping if m.how == how})
+        return sorted(
+            {str(m.source) for m in mapping if m.how == how and m.relation not in NEGATIVE}
+        )
+
+    if left_out := sorted(
+        {
+            f"{m.relation.value} {m.source}"
+            for m in mapping
+            if m.relation in NEGATIVE and m.target is None and m.how == "unmapped"
+        }
+    ):
+        report.add(
+            Verdict.YELLOW,
+            f"{len(left_out)} conflicts/breaks/replaces left out",
+            _short(left_out),
+            "Their version bounds cannot be expressed on the target; an unconditional one would"
+            " forbid or remove packages it should not. Check by hand if they matter.",
+        )
 
     # Within one format an unknown name is normal; across formats it needs a look.
     if foreign and (kept := names("identity")):
@@ -186,7 +217,7 @@ def _check_mapping(report: Report, mapping: list[MappingResult], *, foreign: boo
             "Check they are bundled or installable on the target before relying on the package.",
         )
     if dropped := names("dropped"):
-        report.add(Verdict.GREEN, "Format-internal dependencies removed", _short(dropped))
+        report.add(Verdict.GREEN, "Dependencies not needed on the target removed", _short(dropped))
     if added := names("soname"):
         report.add(Verdict.GREEN, "Dependencies added from the binaries' needs", _short(added))
 
@@ -240,9 +271,9 @@ def _check_interpreters(report: Report, pkg: Package, target: Distro) -> None:
     for prog, users in sorted(_interpreters(pkg).items()):
         row = t.commands.get(f"cmd:{prog}")
         cands = t.candidates(row, target) if row else []
-        if declared & {*cands, prog}:
-            continue
         want = cands[0] if cands else prog
+        if declared & {*cands, prog} or t.is_essential(want, target):
+            continue
         report.add(
             Verdict.YELLOW,
             f"Uses {prog} but does not depend on it",
