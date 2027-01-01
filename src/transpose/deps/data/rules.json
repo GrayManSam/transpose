@@ -1,0 +1,30 @@
+{
+  "_source": "Hand-curated rules for map_relations. Each section carries its own source.",
+  "aliases": {
+    "_source": "Linux Mint 21.x is based on Ubuntu 22.04 and 22.x on Ubuntu 24.04 (linuxmint.com release notes; also the labels in data/distros.json).",
+    "mint:21": "ubuntu:22.04",
+    "mint:22": "ubuntu:24.04"
+  },
+  "drop_prefixes": {
+    "_source": "rpm-internal dependencies: rpmlib(...) names rpm features the building rpm used, config(...) ties a package to its own %config files (rpm.org docs, 'Dependencies' / 'More on Dependencies'). They mean nothing to another package manager.",
+    "names": ["rpmlib(", "config("]
+  },
+  "drop_when_leaving": {
+    "_source": "Packages that are part of a format's own machinery: dpkg and debconf (Debian Policy ch. 3.9.1 'Prompting in maintainer scripts' names debconf / debconf-2.0 as the configuration interface) exist only on dpkg systems; rpm only on rpm systems.",
+    "deb": ["dpkg", "debconf", "debconf-2.0"],
+    "rpm": ["rpm"]
+  },
+  "other_upstream": {
+    "_source": "Target packages that provide a soname but are a different upstream project, so a version constraint from the source package does not carry over: Fedora 40+ ships zlib's ABI from zlib-ng (Fedora change 'ZlibNGTransition'), openSUSE and Arch package the same compat build; Alpine's gcompat is a glibc compatibility layer on musl (git.adelielinux.org/adelie/gcompat).",
+    "names": ["zlib-ng-compat", "libz-ng-compat1", "gcompat"]
+  },
+  "command_overrides": {
+    "_source": "Command rows where the package that owns the file is not the one packages should depend on; replaces that family's column (and its per-release differences) in sonames.json. The file owner stays listed second, so it is still recognised as a source name. Debian/Ubuntu: /usr/bin/python3 is shipped by python3-minimal, which holds only part of the standard library; Debian Python Policy ('Dependencies') has packages depend on python3. /usr/bin/perl is shipped by perl-base, the Essential subset; Debian Perl Policy ('Packaged Modules' / 'Script magic') has scripts depend on perl for the full interpreter and standard library.",
+    "cmd:python3": {"debian": ["python3", "python3-minimal"]},
+    "cmd:perl": {"debian": ["perl", "perl-base"]}
+  },
+  "essential": {
+    "_source": "Packages marked 'Essential: yes' in Debian 11-13 and Ubuntu 20.04-24.04. Debian Policy 3.5 'Dependencies': packages need not declare a dependency on an Essential package (3.8 'Essential packages'), and lintian flags an unversioned one (depends-on-essential-package-without-using-version). An unversioned dependency that maps to one of these is dropped when converting to that family.",
+    "debian": ["bash", "coreutils", "dash", "debianutils", "diffutils", "findutils", "grep", "gzip", "libc-bin", "perl-base", "sed", "tar"]
+  }
+}

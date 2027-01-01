@@ -1,0 +1,20 @@
+{
+  "_source": "e_machine numbers: System V gABI and glibc <elf.h> (EM_386=3, EM_PPC64=21, EM_S390=22, EM_ARM=40, EM_X86_64=62, EM_AARCH64=183, EM_RISCV=243). Arch names are transpose canonical names from data/distros.json; keys are ELF class+data (32/64, le/be). Names not listed stay unknown. libc markers: glibc dynamic loaders are ld-linux*.so.* / ld64.so.*, musl's is ld-musl-<arch>.so.1 (musl-libc.org), glibc's libc soname is libc.so.6.",
+  "machines": {
+    "3": {"name": "EM_386", "arch": {"32le": "i686"}},
+    "21": {"name": "EM_PPC64", "arch": {"64le": "ppc64le", "64be": "ppc64"}},
+    "22": {"name": "EM_S390", "arch": {"64be": "s390x", "32be": "s390"}},
+    "40": {"name": "EM_ARM", "arch": {"32le": "armv7"}},
+    "62": {"name": "EM_X86_64", "arch": {"64le": "x86_64"}},
+    "183": {"name": "EM_AARCH64", "arch": {"64le": "aarch64"}},
+    "243": {"name": "EM_RISCV", "arch": {"64le": "riscv64", "32le": "riscv32"}}
+  },
+  "libc": {
+    "musl": {"interp_contains": ["ld-musl-"], "needed_prefix": ["libc.musl-"]},
+    "glibc": {"interp_contains": ["ld-linux", "ld64.so"], "needed_prefix": ["libc.so.6"]}
+  },
+  "device_dirs": {
+    "_source": "Directories whose ELF files are firmware images for devices, loaded by the kernel into the device and never run by the host CPU (Linux kernel docs, 'Firmware search paths': /lib/firmware/updates/UTS_RELEASE, /lib/firmware/updates, /lib/firmware/UTS_RELEASE, /lib/firmware; usr-merged systems install them under /usr/lib/firmware). linux-firmware ships ELF images for DSPs and other foreign CPUs there.",
+    "dirs": ["/lib/firmware", "/usr/lib/firmware"]
+  }
+}

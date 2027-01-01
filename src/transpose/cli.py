@@ -7,7 +7,8 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, convert, distros
+from . import __version__, convert, deps, distros
+from .compat import Verdict
 from .formats import readable, writable
 from .model import TransposeError
 
@@ -32,6 +33,21 @@ def _parser() -> argparse.ArgumentParser:
     c.add_argument("-o", "--out", type=Path, default=Path.cwd(), help="output directory")
     c.add_argument("--no-scripts", action="store_true", help="drop maintainer scripts")
     c.add_argument("--force", action="store_true", help="write even when the report is red")
+    c.add_argument(
+        "--map",
+        action="append",
+        default=[],
+        metavar="OLD=NEW",
+        help="rename a dependency (NEW may carry a bound: foo>=1.2); repeatable",
+    )
+    c.add_argument(
+        "--drop-dep",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="remove a dependency; repeatable",
+    )
+    c.add_argument("--json", action="store_true", help="print the report as JSON")
 
     i = sub.add_parser("inspect", help="show what is inside a package")
     i.add_argument("package", type=Path)
@@ -42,8 +58,49 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
+def _plan_json(plan: convert.Plan, written: Path | None, blocked: bool) -> dict[str, object]:
+    report = plan.report
+    return {
+        "source": str(plan.source),
+        "source_format": plan.source_format.value,
+        "target": report.target.key if report else None,
+        "target_format": plan.target_format.value,
+        "verdict": report.verdict.value if report else None,
+        "findings": [
+            {"verdict": f.verdict.value, "title": f.title, "detail": f.detail, "fix": f.fix}
+            for f in (report.findings if report else [])
+        ],
+        "mapping": [
+            {
+                "relation": m.relation.value,
+                "source": str(m.source),
+                "target": str(m.target) if m.target else None,
+                "how": m.how,
+                "note": m.note,
+            }
+            for m in plan.mapping
+        ],
+        "written": str(written) if written else None,
+        "blocked": blocked,
+    }
+
+
 def _cmd_convert(a: argparse.Namespace) -> int:
-    with convert.prepare(a.package, a.to) as plan:
+    overrides = deps.Overrides.parse(a.map, a.drop_dep)
+    with convert.prepare(a.package, a.to, overrides=overrides) as plan:
+        red = plan.report is not None and plan.report.verdict is Verdict.RED
+        if a.json:
+            blocked = red and not a.force
+            out, error, code = None, None, EXIT_RED if blocked else EXIT_OK
+            if not blocked:
+                try:
+                    out = plan.write(a.out, keep_scripts=not a.no_scripts)
+                except TransposeError as e:
+                    error, code = str(e), EXIT_ERROR
+            doc = _plan_json(plan, out, blocked)
+            doc["error"] = error
+            print(json.dumps(doc, indent=2))
+            return code
         if plan.report:
             print(f"Target {plan.report.target.label}: {plan.report.verdict.value.upper()}")
             for f in plan.report.findings:
@@ -52,7 +109,7 @@ def _cmd_convert(a: argparse.Namespace) -> int:
                     print(f"      {f.detail}")
                 if f.fix:
                     print(f"      -> {f.fix}")
-            if plan.report.verdict.value == "red" and not a.force:
+            if red and not a.force:
                 print("Not written: the report is red. Use --force to write anyway.")
                 return EXIT_RED
         out = plan.write(a.out, keep_scripts=not a.no_scripts)
