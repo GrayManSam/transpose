@@ -64,6 +64,7 @@ from .arch import (
     stage_payload,
 )
 from .base import WriteOptions
+from .deb import dpkg_phases
 
 GZIP_MAGIC = b"\x1f\x8b"
 ADB_MAGIC = b"ADB"  # apk v3 container
@@ -518,17 +519,21 @@ def _data_stream(pkg: Package, when: int, out: IO[bytes]) -> tuple[str, int]:
 
 def _control_scripts(pkg: Package, opts: WriteOptions, notes: list[str]) -> dict[str, str]:
     s = pkg.scripts
-    bodies = {name: getattr(s, attr) for name, attr in SCRIPTS.items() if getattr(s, attr).strip()}
-    if not bodies:
+    if not s.present():
         return {}
     if not opts.keep_scripts:
         notes.append("maintainer scripts were not carried over (keep_scripts is off)")
+        return {}
+    source = pkg.source_format
+    if source is Format.DEB:
+        s, source = dpkg_phases(s, notes), None
+    bodies = {name: getattr(s, attr) for name, attr in SCRIPTS.items() if getattr(s, attr).strip()}
+    if not bodies:
         return {}
     interp = s.interpreter or "/bin/sh"
     if not interp.startswith("/"):
         notes.append(f"maintainer scripts need interpreter {interp!r}; dropped")
         return {}
-    source = pkg.source_format
     if source in (Format.DEB, Format.RPM) and not (
         ".pre-upgrade" in bodies or ".post-upgrade" in bodies
     ):

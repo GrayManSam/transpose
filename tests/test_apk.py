@@ -260,9 +260,9 @@ def test_deb_scripts_also_run_on_upgrade(sample_package: Package, tmp_path: Path
     sample_package.scripts.pre_remove = "echo bye\n"
     out = WRITER.write(sample_package, WriteOptions(out_dir=tmp_path))
     names = [m.name for m, _ in _tar(_streams(out.read_bytes())[0][2])]
-    assert names == [".PKGINFO", ".post-install", ".pre-deinstall", ".post-upgrade"]
+    assert names == [".PKGINFO", ".post-install", ".post-upgrade", ".pre-deinstall"]
     notes = " ".join(sample_package.notes)
-    assert "on upgrades too" in notes and "only on removal" in notes
+    assert "dpkg's arguments" in notes and "upgrade calls to prerm/postrm" in notes
 
 
 def test_weak_deps_breaks_and_config_outside_etc(sample_package: Package, tmp_path: Path) -> None:

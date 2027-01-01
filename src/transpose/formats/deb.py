@@ -883,6 +883,47 @@ def _phase_scripts(s: Scriptlets, interp: str, notes: list[str]) -> dict[str, st
     return out
 
 
+# The dpkg call (Debian Policy 6.5) each phase of a foreign package manager
+# stands for: (slot written, deb script it runs, dpkg arguments). pacman and
+# apk pass the old version as $2 on upgrade (PKGBUILD(5), apk-tools); rpm
+# passes none, so "0", older than any version, stands in for it.
+_DPKG_CALLS = (
+    ("pre_install", "pre_install", "install"),
+    ("pre_upgrade", "pre_install", 'upgrade "${2:-0}"'),
+    ("post_install", "post_install", "configure"),
+    ("post_upgrade", "post_install", 'configure "${2:-0}"'),
+    ("pre_remove", "pre_remove", "remove"),
+    ("post_remove", "post_remove", "remove"),
+)
+
+
+def dpkg_phases(s: Scriptlets, notes: list[str]) -> Scriptlets:
+    """deb maintainer scripts as six phase bodies for rpm, pacman or apk.
+
+    Each body runs the original script with the arguments dpkg would pass
+    (``install``, ``upgrade OLD``, ``configure [OLD]``, ``remove``), so a
+    debhelper ``case "$1" in configure) ... *) exit 1`` takes the right arm
+    instead of failing on the target's own ``$1``.
+    """
+    interp = s.interpreter or "/bin/sh"
+    out = Scriptlets(interpreter="/bin/sh")
+    snippets = _Snippets(interp, notes)
+    for slot, source, argv in _DPKG_CALLS:
+        body: str = getattr(s, source)
+        if body.strip() and (text := snippets(body, argv)) is not None:
+            setattr(out, slot, text + "\n")
+    if not out.present():
+        return out
+    if any(posixpath.basename(p) == "bash" for p in snippets.progs):
+        out.interpreter = "/bin/bash"
+    notes.append(
+        "deb maintainer scripts run with dpkg's arguments (install, upgrade, configure, "
+        "remove); dpkg's purge and the old version's upgrade calls to prerm/postrm have no "
+        "equivalent on this target"
+    )
+    return out
+
+
 # ── writing: archive ─────────────────────────────────────────────────────────
 
 

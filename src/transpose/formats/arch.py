@@ -52,6 +52,7 @@ from ..model import (
 )
 from ._tar import ZSTD_MAGIC, add_payload, bytes_member, open_tar_limited, stage_members
 from .base import WriteOptions
+from .deb import dpkg_phases
 
 # ── .PKGINFO / dependency strings (shared with apk, which uses the same syntax) ──
 
@@ -311,6 +312,8 @@ def _simple_bodies(text: str) -> dict[str, str] | None:
 
 def install_script(s: Scriptlets, source: Format | None, notes: list[str]) -> str:
     """An ``.INSTALL`` whose hooks feed each original body to its interpreter."""
+    if source is Format.DEB and s.present():
+        s, source = dpkg_phases(s, notes), None
     bodies = dict(s.present())
     if not bodies:
         return ""

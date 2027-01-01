@@ -59,6 +59,7 @@ from ..model import (
 )
 from ._tar import ZSTD_MAGIC, zstd_open
 from .base import WriteOptions
+from .deb import dpkg_phases
 
 # ── format constants ─────────────────────────────────────────────────────────
 
@@ -1093,30 +1094,27 @@ def _usable_interp(interp: str) -> bool:
 
 
 def _script_lines(pkg: Package, opts: WriteOptions, spec: _Spec, work: Path) -> list[str]:
-    present = pkg.scripts.present()
-    if not present:
+    scripts = pkg.scripts
+    if not scripts.present():
         return []
     if not opts.keep_scripts:
         spec.notes.append("maintainer scripts not carried over (keep_scripts is off)")
         return []
-    interp = pkg.scripts.interpreter.strip() or SH
+    if pkg.source_format is Format.DEB:
+        scripts = dpkg_phases(scripts, spec.notes)
+    interp = scripts.interpreter.strip() or SH
     is_sh = interp in _SHELLS
     split = pkg.source_format in (Format.ARCH, Format.APK) or bool(
-        pkg.scripts.pre_upgrade.strip() or pkg.scripts.post_upgrade.strip()
+        scripts.pre_upgrade.strip() or scripts.post_upgrade.strip()
     )
     # rpm runs %pre/%post with $1 = 1 on install, 2+ on upgrade, and the old
     # package's %preun/%postun with $1 = 0 on removal, 1+ on upgrade.
     plan = (
-        ("%pre", (("-gt 1", pkg.scripts.pre_upgrade), ("-eq 1", pkg.scripts.pre_install))),
-        ("%post", (("-gt 1", pkg.scripts.post_upgrade), ("-eq 1", pkg.scripts.post_install))),
-        ("%preun", (("-eq 0", pkg.scripts.pre_remove),)),
-        ("%postun", (("-eq 0", pkg.scripts.post_remove),)),
+        ("%pre", (("-gt 1", scripts.pre_upgrade), ("-eq 1", scripts.pre_install))),
+        ("%post", (("-gt 1", scripts.post_upgrade), ("-eq 1", scripts.post_install))),
+        ("%preun", (("-eq 0", scripts.pre_remove),)),
+        ("%postun", (("-eq 0", scripts.post_remove),)),
     )
-    if pkg.source_format is Format.DEB:
-        spec.notes.append(
-            "deb maintainer scripts expect dpkg arguments (configure, remove ...); rpm passes "
-            "an instance count in $1. Review them before installing."
-        )
     lines: list[str] = []
     for section, parts in plan:
         bodies = [(cond, body) for cond, body in parts if body.strip()]
