@@ -20,6 +20,7 @@ Nothing from a package is executed: ``.INSTALL`` is parsed as text only.
 
 from __future__ import annotations
 
+import dataclasses
 import gzip
 import hashlib
 import io
@@ -38,7 +39,6 @@ from .. import __version__, safety
 from ..distros import arch_for, canonical_arch
 from ..model import (
     Dependency,
-    FileEntry,
     FileKind,
     Format,
     Package,
@@ -499,14 +499,10 @@ def _apply_backup(pkg: Package, pkginfo: str, notes: list[str]) -> None:
     seen: set[str] = set()
     for i, f in enumerate(pkg.files):
         if f.path in backup and f.kind in (FileKind.FILE, FileKind.HARDLINK):
-            pkg.files[i] = _with_config(f)
+            pkg.files[i] = dataclasses.replace(f, is_config=True)
             seen.add(f.path)
     for missing in sorted(backup - seen):
         notes.append(f"backup entry {missing} is not a regular file in the package; ignored")
-
-
-def _with_config(f: FileEntry) -> FileEntry:
-    return FileEntry(f.path, f.kind, f.mode, f.owner, f.group, f.size, f.link_target, True, f.mtime)
 
 
 def _verify_mtree(pkg: Package, blob: bytes, notes: list[str]) -> None:
@@ -618,6 +614,7 @@ class ArchWriter:
         notes: list[str] = []
         comp = _compression(opts)
         when = build_date()
+        opts.out_dir.mkdir(parents=True, exist_ok=True)
         out = opts.out_dir / self.file_name(pkg, opts)
         members = list(payload_members(pkg, when))
         install = install_script(pkg.scripts, pkg.source_format, notes) if opts.keep_scripts else ""
