@@ -186,7 +186,6 @@ def test_write_pkginfo(sample_package: Package, tmp_path: Path) -> None:
     ]:
         assert want in lines, want
     notes = " ".join(sample_package.notes)
-    assert "apk add --allow-untrusted hello-1.2.3-r1.apk" in notes
     assert "OR group" in notes
 
 
@@ -289,10 +288,14 @@ def test_version_rules() -> None:
     assert apk_version("2.10_rc1", notes) == "2.10_rc1"
     assert apk_version("1.0~rc1", notes) == "1.0_rc1"
     assert apk_version("1.0~beta2", notes) == "1.0_beta2"
-    assert apk_version("2.10+dfsg", notes) == "2.10"
+    # post-release markers stay post-release: 2.10_p sorts after 2.10 (apk version.c)
+    assert apk_version("2.10+dfsg", notes) == "2.10_p"
     assert apk_version("1.0+git20240101", notes) == "1.0_git20240101"
-    assert apk_version("weird", notes) == "0"
-    assert len(notes) == 5
+    assert apk_version("1.0^20230101git", notes) == "1.0_git20230101"
+    assert apk_version("v1.2", notes) == "1.2"
+    assert len(notes) == 6  # every version that changed, not 2.10_rc1
+    with pytest.raises(TransposeError, match="no apk equivalent"):
+        apk_version("weird", notes)
     assert apk_release("7", notes) == "7"
     assert apk_release("1.fc43", notes) == "1"
     assert valid_version("1.2a_p3-r0")
@@ -453,7 +456,7 @@ def test_pipeline_apk_to_arch(tmp_path: Path) -> None:
 
     with convert.prepare(FIXTURE, "arch") as plan:
         out = plan.write(tmp_path / "out")
-    assert out.name == "hello-fixture-2.10_rc1-3-x86_64.pkg.tar.zst"
+    assert out.name == "hello-fixture-2.10rc1-3-x86_64.pkg.tar.zst"  # vercmp: before 2.10
     assert detect(out) is Format.ARCH
 
 

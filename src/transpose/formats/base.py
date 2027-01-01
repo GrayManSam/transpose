@@ -47,6 +47,12 @@ class Writer(Protocol):
         """The conventional output file name, e.g. ``foo_1.2-1_amd64.deb``."""
         ...
 
+    def preview(self, pkg: Package, opts: WriteOptions) -> list[str]:
+        """The notes :meth:`write` will add (names, versions, relations or
+        scripts it must change or drop), worked out without building anything,
+        so the report can show them before the user decides to write."""
+        ...
+
     def write(self, pkg: Package, opts: WriteOptions) -> Path:
         """Build the package file in ``opts.out_dir`` and return its path.
         Raise transpose.model.MissingToolError if an external tool is needed

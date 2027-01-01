@@ -37,7 +37,7 @@ from collections.abc import Buffer
 from pathlib import Path
 from typing import IO
 
-from .. import __version__, distros, safety
+from .. import __version__, safety, versions
 from ..distros import arch_for, canonical_arch
 from ..model import (
     Dependency,
@@ -104,16 +104,23 @@ def valid_version(v: str) -> bool:
     return bool(_VERSION_RE.match(v))
 
 
+_MARKED = (Format.DEB, Format.RPM)
+
+
 def apk_version(version: str, notes: list[str]) -> str:
     """An apk-valid version for ``version``; notes when it had to change."""
     if valid_version(version):
         return version
-    out = version.lower()
-    out = re.sub(r"[~^](alpha|beta|pre|rc)", r"_\1", out)
-    out = re.sub(r"[+~^._-]?(git|svn|hg|cvs)[._]?(?=[0-9])", r"_\1", out)
-    if not valid_version(out):
-        m = re.match(r"[0-9]+(\.[0-9]+)*", out)
-        out = m.group(0) if m else "0"
+    # read the markers as deb (~ +) or rpm (~ ^) would, and spell them the apk way
+    candidates = (versions.translate(version.lower(), f, Format.APK) for f in _MARKED)
+    out = next((c for c in candidates if valid_version(c)), "")
+    if not out:
+        m = re.match(r"[0-9]+(\.[0-9]+)*", version.lower().removeprefix("v"))
+        if m is None:
+            raise TransposeError(
+                f"version {version!r} has no apk equivalent (apk versions start with a digit)"
+            )
+        out = m.group(0)
     notes.append(f"version {version!r} is not a valid apk version; written as {out!r}")
     return out
 
@@ -458,6 +465,12 @@ class ApkWriter:
         notes: list[str] = []
         return f"{apk_name(pkg.name, notes)}-{self._version(pkg, notes)}.apk"
 
+    def preview(self, pkg: Package, opts: WriteOptions) -> list[str]:
+        notes: list[str] = []
+        scripts = _control_scripts(pkg, opts, notes)
+        _pkginfo(pkg, self._version(pkg, notes), 0, 0, scripts, notes)
+        return notes
+
     def write(self, pkg: Package, opts: WriteOptions) -> Path:
         if pkg.payload_root is None:
             raise TransposeError("package has no staged payload")
@@ -485,8 +498,6 @@ class ApkWriter:
                 data_gz.seek(0)
                 shutil.copyfileobj(data_gz, fh, _CHUNK)
         tmp.replace(out)
-        command = distros.family_install("alpine").format(path=out.name)
-        notes.append("apk is unsigned; install with: " + command)
         for n in notes:
             pkg.note(n)
         return out

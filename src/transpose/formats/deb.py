@@ -1053,6 +1053,17 @@ class DebWriter:
         _, file_version = debian_version(pkg, [])
         return f"{debian_name(pkg.name)}_{file_version}_{self._arch(pkg)}.deb"
 
+    def preview(self, pkg: Package, opts: WriteOptions) -> list[str]:
+        notes: list[str] = []
+        _root_owned(pkg, notes)
+        self.control_text(pkg, 0, notes)
+        _conffiles(pkg, notes)
+        if opts.keep_scripts:
+            maintainer_scripts(pkg.scripts, notes, pkg.source_format)
+        elif pkg.scripts.present():
+            notes.append("maintainer scripts left out (keep_scripts is off)")
+        return notes
+
     @staticmethod
     def _arch(pkg: Package) -> str:
         arch = arch_for(canonical_arch(pkg.arch), Format.DEB)

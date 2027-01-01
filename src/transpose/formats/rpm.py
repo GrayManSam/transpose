@@ -861,6 +861,13 @@ class RpmWriter:
         n = _rpm_names(pkg)
         return f"{n.name}-{n.version}-{n.release}.{n.arch}.rpm"
 
+    def preview(self, pkg: Package, opts: WriteOptions) -> list[str]:
+        spec = _Spec()
+        names = _rpm_names(pkg, spec.notes)
+        # the work dir only appears in %pre -f lines; nothing is written there
+        _spec_text(pkg, names, pkg.files, opts, spec, Path("/nonexistent"))
+        return spec.notes
+
     def write(self, pkg: Package, opts: WriteOptions) -> Path:
         rpmbuild = shutil.which("rpmbuild")
         if rpmbuild is None:

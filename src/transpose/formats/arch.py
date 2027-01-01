@@ -727,6 +727,16 @@ class ArchWriter:
         arch = arch_for(pkg.arch, Format.ARCH)
         return f"{name}-{self._pkgver(pkg, notes)}-{arch}.pkg.tar{suffix}"
 
+    def preview(self, pkg: Package, opts: WriteOptions) -> list[str]:
+        notes: list[str] = []
+        if opts.keep_scripts:
+            install_script(pkg.scripts, pkg.source_format, notes)
+        elif pkg.scripts.present():
+            notes.append("maintainer scripts were not carried over (keep_scripts is off)")
+        _pkginfo(pkg, self._pkgver(pkg, notes), 0, 0, notes)
+        _note_owners({f.owner for f in pkg.files}, notes)
+        return notes
+
     def write(self, pkg: Package, opts: WriteOptions) -> Path:
         if pkg.payload_root is None:
             raise TransposeError("package has no staged payload")
@@ -750,12 +760,7 @@ class ArchWriter:
         if install:
             meta[".INSTALL"] = install.encode("utf-8")
         mtree = _mtree(meta, members, when)
-        owners = sorted({m.uname for m, _ in members if m.uname not in ("", "root")})
-        if owners:
-            notes.append(
-                "files owned by " + ", ".join(owners) + " keep the owner name; the user "
-                "must exist on the target before installation (pacman resolves names)"
-            )
+        _note_owners({m.uname for m, _ in members}, notes)
         tmp = out.with_name(out.name + ".part")
         with tmp.open("wb") as raw:
             stream = _compressor(comp, raw)
@@ -775,6 +780,15 @@ class ArchWriter:
         for n in notes:
             pkg.note(n)
         return out
+
+
+def _note_owners(owners: set[str], notes: list[str]) -> None:
+    named = sorted(owners - {"", "root"})
+    if named:
+        notes.append(
+            "files owned by " + ", ".join(named) + " keep the owner name; the user "
+            "must exist on the target before installation (pacman resolves names)"
+        )
 
 
 def _pkginfo(pkg: Package, pkgver: str, size: int, when: int, notes: list[str]) -> str:

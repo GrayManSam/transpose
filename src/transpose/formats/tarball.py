@@ -345,6 +345,9 @@ class TarballWriter:
         release = f"-{pkg.release}" if pkg.release else ""
         return f"{pkg.name}-{epoch}{pkg.version}{release}.{pkg.arch}.tar.gz"
 
+    def preview(self, pkg: Package, opts: WriteOptions) -> list[str]:
+        return []  # the tarball keeps everything as it is
+
     def write(self, pkg: Package, opts: WriteOptions) -> Path:
         opts.out_dir.mkdir(parents=True, exist_ok=True)
         out = opts.out_dir / self.file_name(pkg, opts)

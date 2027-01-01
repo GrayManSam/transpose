@@ -1,0 +1,19 @@
+{
+  "_source": "How each format marks a pre-release (sorts before the plain version) and a post-release (sorts after it, but before the next release). apk: apk-tools src/version.c, suffixes _alpha _beta _pre _rc sort before the plain version and _cvs _svn _git _hg _p after it. deb: deb-version(7), '~' sorts before everything, even the end of the version; '+' sorts after the end but before '.' and letters. rpm: rpmvercmp (rpm lib/rpmvercmp.c) and the Fedora versioning guidelines, '~' sorts before the end (rpm 4.10 and later), '^' after it (rpm 4.15 and later); '+' is a plain separator, so 1.0+p1 sorts after 1.0 and before 1.0.1 on every rpm. pacman: vercmp(8) / alpm_pkg_vercmp, a remaining alphabetic part sorts before the end (1.0rc1 < 1.0) and a remaining separator after it (1.0+p1 > 1.0). Checked on Fedora 43 with dpkg --compare-versions, rpm.labelCompare and vercmp.",
+  "pre_words": ["alpha", "beta", "pre", "rc"],
+  "post_words": ["cvs", "svn", "git", "hg", "p"],
+  "source_markers": {
+    "deb": {"~": "pre", "+": "post"},
+    "rpm": {"~": "pre", "^": "post"}
+  },
+  "target_markers": {
+    "deb": {"pre": "~", "post": "+"},
+    "rpm": {"pre": "~", "post": "+"},
+    "arch": {"pre": "", "post": "+"}
+  },
+  "lead_letters": {
+    "_source": "rpmvercmp and vercmp skip separators, so a part that starts with digits would be compared as a number against the next release (1.0+20230101 after 1.0.1). A letter in front makes it an alphabetic part, which sorts before any number: rpm 1.0+p20230101 < 1.0.1, vercmp 1.0+p20230101 1.0.1 = -1, vercmp 1.0pre20230101 1.0 = -1. rpm's '^' would do this but needs rpm 4.15, newer than RHEL 8's.",
+    "rpm": {"post": "p"},
+    "arch": {"pre": "pre", "post": "p"}
+  }
+}

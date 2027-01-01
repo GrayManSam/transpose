@@ -199,9 +199,11 @@ def test_writer_notes_and_install_command_reach_stdout(
     out = capsys.readouterr().out
     assert code == cli.EXIT_OK
     apk = out_dir / "hello-1.2.3-r1.apk"
-    assert f"Wrote {apk}" in out
-    assert "apk is unsigned; install with: sudo apk add --allow-untrusted" in out
-    assert f"Install with: sudo apk add --allow-untrusted {apk.absolute()}" in out
+    report, _, after = out.partition(f"Wrote {apk}")
+    # SPEC U3.2 / 3: the report, shown before writing, says how to install it
+    assert "install it with: sudo apk add --allow-untrusted hello-1.2.3-r1.apk" in report
+    assert "OR group" in report  # a writer note, known before writing
+    assert f"Install with: sudo apk add --allow-untrusted {apk.absolute()}" in after
 
 
 def test_json_carries_writer_notes_and_install_command(
@@ -211,8 +213,28 @@ def test_json_carries_writer_notes_and_install_command(
     code = cli.main([*argv, "--json"])
     doc = json.loads(capsys.readouterr().out)
     assert code == cli.EXIT_OK
-    assert any("apk add --allow-untrusted" in n for n in doc["notes"])
+    titles = [f["title"] for f in doc["findings"]]
+    assert any("apk add --allow-untrusted" in t for t in titles)
+    assert any("OR group" in t for t in titles)
+    assert isinstance(doc["notes"], list)
     assert doc["install_command"].startswith("sudo apk add --allow-untrusted /")
+
+
+@pytest.mark.parametrize("to", ["alpine:3.21", "arch:rolling", "debian:12"])
+def test_every_writer_note_is_shown(sample_package: Package, tmp_path: Path, to: str) -> None:
+    sample_package.epoch = 1
+    sample_package.release = "3.fc43"
+    src = tmp_path / "src"
+    src.mkdir()
+    tarball = WRITER.write(sample_package, WriteOptions(out_dir=src))
+    with convert.prepare(tarball, to) as plan:
+        assert plan.report is not None
+        plan.write(tmp_path / "out")
+        shown = {f.title for f in plan.report.findings} | set(plan.write_notes)
+        pkg = plan.package
+        assert [n for n in [*pkg.notes, *pkg.info] if n not in shown] == []
+        if to.startswith("alpine"):
+            assert any("epoch 1 dropped" in t for t in shown)
 
 
 def test_existing_output_is_not_replaced_without_overwrite(

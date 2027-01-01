@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import TracebackType
 
-from . import compat, deps, distros, safety
+from . import compat, deps, distros, safety, versions
 from .distros import Distro
 from .formats import WriteOptions, detect, reader_for, tarball, writer_for
 from .model import Format, Package, TransposeError
@@ -142,6 +142,15 @@ def prepare(
         pkg.source_format = source_format
         _annotate(pkg)
         mapping = deps.map_relations(pkg, target, overrides) if target else []
+        versions.retarget(pkg, target_format)
+        # what the writer will have to change, known now so the report shows it
+        opts = WriteOptions(target=target)
+        writer = writer_for(target_format)
+        for note in writer.preview(pkg, opts):
+            pkg.note(note)
+        if target is not None:  # SPEC 3: the report says how to install unsigned output
+            command = target.install_local.format(path=writer.file_name(pkg, opts))
+            pkg.note(f"The package is unsigned; install it with: {command}", info=True)
         report = compat.assess(pkg, target, mapping) if target else None
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)

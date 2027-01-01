@@ -59,14 +59,6 @@ def get(key: str) -> Distro:
     )
 
 
-def family_install(family: str) -> str:
-    """The family's command template for installing an unsigned local package file."""
-    fam = _data()["families"].get(family)
-    if fam is None:
-        raise TransposeError(f"unknown distro family {family!r}")
-    return str(fam["install_local"])
-
-
 def install_command(path: Path, target: Distro) -> str:
     """The exact command that installs the package file ``path`` on ``target``."""
     return target.install_local.format(path=shlex.quote(str(path.absolute())))
