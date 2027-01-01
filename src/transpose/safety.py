@@ -9,11 +9,12 @@ route every entry through :func:`staged_path` and :class:`ExtractBudget`.
 from __future__ import annotations
 
 import posixpath
+import re
 import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from .model import UnsafePackageError
+from .model import Package, UnsafePackageError
 
 DEFAULT_MAX_TOTAL = 8 * 1024**3  # 8 GiB unpacked
 DEFAULT_MAX_ENTRIES = 500_000
@@ -71,9 +72,11 @@ def refuse_special(install_path: str, mode: int) -> None:
 
 
 def safe_mode(mode: int) -> int:
-    """Permission bits to use on the staged copy (setuid/setgid stripped on
-    disk; the manifest keeps the original so writers can restore it)."""
-    return stat.S_IMODE(mode) & 0o777 | 0o200  # owner-writable so cleanup works
+    """Permission bits to use on the staged copy: setuid/setgid/sticky stripped
+    on disk and owner read+write forced, so a 0000 file (shadow-utils ships
+    /etc/gshadow that way) can still be read by the writer and cleaned up.
+    The manifest keeps the original mode; writers restore it."""
+    return (stat.S_IMODE(mode) & 0o777) | 0o600
 
 
 @dataclass(slots=True)
@@ -96,3 +99,49 @@ class ExtractBudget:
 
 def join_install(base: str, name: str) -> str:
     return normalize_member(posixpath.join(base, name))
+
+
+# ── package identity ─────────────────────────────────────────────────────────
+# Names, versions and arch end up in file names, tar paths and shell scripts,
+# so a hostile package must not be able to put "/", "..", NUL, newlines or a
+# leading "-" (option injection) in them. These patterns are the union of what
+# Debian Policy, RPM, pacman and apk allow for real packages.
+
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9+._@-]{0,199}")
+_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9+.~_-]{0,127}")
+_ARCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
+_ACCOUNT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}")
+
+
+def _check(kind: str, value: str, pattern: re.Pattern[str], *, empty_ok: bool = False) -> None:
+    if empty_ok and value == "":
+        return
+    if not pattern.fullmatch(value) or value in (".", ".."):
+        raise UnsafePackageError(f"refusing package {kind} {value!r}")
+
+
+def check_identity(pkg: Package) -> None:
+    """Refuse packages whose name, version, release or arch could steer paths."""
+    _check("name", pkg.name, _NAME)
+    _check("version", pkg.version, _VERSION)
+    _check("release", pkg.release, _VERSION, empty_ok=True)
+    _check("arch", pkg.arch, _ARCH)
+    if not 0 <= pkg.epoch < 2**31:
+        raise UnsafePackageError(f"refusing package epoch {pkg.epoch!r}")
+
+
+def check_account(kind: str, value: str) -> None:
+    """Owner and group names go into install scripts; keep them plain."""
+    _check(kind, value, _ACCOUNT)
+
+
+def check_listable(path: str) -> None:
+    """Paths written one per line (attrs.txt) must not contain line breaks."""
+    if "\n" in path or "\r" in path:
+        raise UnsafePackageError(f"path contains a line break: {path!r}")
+
+
+def safe_component(value: str) -> str:
+    """A string that is safe as one path component (used for output names)."""
+    cleaned = re.sub(r"[^A-Za-z0-9+._@~-]", "_", value).lstrip(".-") or "_"
+    return cleaned[:200]

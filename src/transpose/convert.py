@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import TracebackType
 
-from . import compat, deps, distros
+from . import compat, deps, distros, safety
 from .distros import Distro
 from .formats import WriteOptions, detect, reader_for, writer_for
 from .model import Format, Package, TransposeError
@@ -35,12 +35,26 @@ class Plan:
     written: list[Path] = field(default_factory=list)
 
     def write(self, out_dir: Path, *, keep_scripts: bool = True) -> Path:
+        """Build into a private temp dir inside ``out_dir`` and move the result
+        into place only when the writer succeeded, so a failure never leaves a
+        half-written package behind."""
         out_dir.mkdir(parents=True, exist_ok=True)
         writer = writer_for(self.target_format)
-        opts = WriteOptions(target=self.target, out_dir=out_dir, keep_scripts=keep_scripts)
-        path = writer.write(self.package, opts)
-        self.written.append(path)
-        return path
+        tmp = Path(tempfile.mkdtemp(prefix=".transpose-", dir=out_dir))
+        try:
+            opts = WriteOptions(target=self.target, out_dir=tmp, keep_scripts=keep_scripts)
+            try:
+                built = writer.write(self.package, opts)
+            except OSError as e:
+                raise TransposeError(
+                    f"writing the {self.target_format.value} package failed: {e}"
+                ) from e
+            final = out_dir / built.name
+            built.replace(final)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        self.written.append(final)
+        return final
 
     def close(self) -> None:
         shutil.rmtree(self.staging, ignore_errors=True)
@@ -76,6 +90,7 @@ def prepare(path: Path, to: str, *, work_dir: Path | None = None) -> Plan:
     try:
         pkg = reader_for(source_format).read(path, staging / "root")
         pkg.source_format = source_format
+        safety.check_identity(pkg)
         mapping = deps.map_relations(pkg, target) if target else []
         report = compat.assess(pkg, target, mapping) if target else None
     except BaseException:
@@ -91,6 +106,7 @@ def inspect(path: Path) -> Package:
         fmt = detect(path)
         pkg = reader_for(fmt).read(path, staging / "root")
         pkg.source_format = fmt
+        safety.check_identity(pkg)
         pkg.payload_root = None
         return pkg
     finally:

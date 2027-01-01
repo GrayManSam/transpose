@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -120,6 +121,13 @@ def main(argv: list[str] | None = None) -> int:
     except BrokenPipeError:  # output piped into head/less that closed early
         sys.stderr.close()
         return EXIT_OK
+    except (OSError, ValueError) as e:
+        if os.environ.get("TRANSPOSE_DEBUG"):
+            raise
+        print(
+            f"transpose: unexpected error: {e} (set TRANSPOSE_DEBUG=1 for details)", file=sys.stderr
+        )
+        return EXIT_ERROR
     return EXIT_ERROR
 
 

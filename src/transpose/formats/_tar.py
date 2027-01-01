@@ -89,7 +89,7 @@ def stage_members(
     """
     budget = budget or safety.ExtractBudget()
     root.mkdir(parents=True, exist_ok=True)
-    entries: list[FileEntry] = []
+    entries: dict[str, FileEntry] = {}  # later members replace earlier ones, as in tar
     for m in tar:
         ipath = safety.normalize_member(m.name)
         if ipath == "/":
@@ -97,48 +97,63 @@ def stage_members(
         budget.take(m.size)
         if skip(ipath):
             if on_skipped is not None:
-                data = tar.extractfile(m).read() if m.isfile() else None  # type: ignore[union-attr]
-                on_skipped(ipath, m, data)
+                fh = tar.extractfile(m) if m.isfile() else None
+                on_skipped(ipath, m, fh.read() if fh is not None else None)
             continue
         safety.refuse_special(ipath, _tar_mode(m))
         dest = safety.staged_path(root, ipath)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        entries[ipath] = _stage_one(tar, m, ipath, root, dest)
+    return list(entries.values())
 
-        def entry(kind: FileKind, *, link: str = "", size: int = 0) -> FileEntry:
-            return _entry(m, ipath, kind, link=link, size=size)  # noqa: B023 - called immediately
 
-        if m.isdir():
-            dest.mkdir(parents=True, exist_ok=True)
-            entries.append(entry(FileKind.DIR))
-        elif m.issym():
-            safety.check_symlink_target(ipath, m.linkname)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            if dest.is_symlink() or dest.exists():
-                dest.unlink()
-            os.symlink(m.linkname, dest)
-            entries.append(entry(FileKind.SYMLINK, link=m.linkname))
-        elif m.islnk():
-            target = safety.check_hardlink_target(m.linkname)
-            src = safety.staged_path(root, target)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            if not src.is_file() or src.is_symlink():
-                raise UnsafePackageError(f"hard link {ipath!r} points at missing {target!r}")
-            shutil.copyfile(src, dest)
-            dest.chmod(safety.safe_mode(m.mode))
-            entries.append(entry(FileKind.HARDLINK, link=target, size=src.stat().st_size))
-        elif m.isfile():
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            if dest.is_symlink():
-                dest.unlink()
-            src_fh = tar.extractfile(m)
-            if src_fh is None:
-                raise TransposeError(f"cannot read {ipath!r}")
-            with dest.open("wb") as out:
-                shutil.copyfileobj(src_fh, out)
-            dest.chmod(safety.safe_mode(m.mode))
-            entries.append(entry(FileKind.FILE, size=m.size))
-        else:
-            raise UnsafePackageError(f"{ipath!r}: unsupported tar member type {m.type!r}")
-    return entries
+def _is_real_dir(p: Path) -> bool:
+    return p.is_dir() and not p.is_symlink()
+
+
+def _clear_for_non_dir(ipath: str, dest: Path) -> None:
+    """Make room for a file or symlink at ``dest``. A directory already there
+    is a conflict we refuse: replacing it would silently drop its contents,
+    and a symlink over it is the classic redirect-later-writes trick."""
+    if _is_real_dir(dest):
+        raise UnsafePackageError(f"{ipath!r} would replace a directory from the same package")
+    if dest.is_symlink() or dest.exists():
+        dest.unlink()
+
+
+def _stage_one(
+    tar: tarfile.TarFile, m: tarfile.TarInfo, ipath: str, root: Path, dest: Path
+) -> FileEntry:
+    if m.isdir():
+        if dest.is_symlink() or (dest.exists() and not dest.is_dir()):
+            raise UnsafePackageError(f"{ipath!r} is a directory over a file or symlink")
+        dest.mkdir(exist_ok=True)
+        return _entry(m, ipath, FileKind.DIR, link="", size=0)
+    if m.issym():
+        safety.check_symlink_target(ipath, m.linkname)
+        _clear_for_non_dir(ipath, dest)
+        os.symlink(m.linkname, dest)
+        return _entry(m, ipath, FileKind.SYMLINK, link=m.linkname, size=0)
+    if m.islnk():
+        target = safety.check_hardlink_target(m.linkname)
+        src = safety.staged_path(root, target)
+        if src.is_symlink() or not src.is_file():
+            raise UnsafePackageError(f"hard link {ipath!r} points at missing {target!r}")
+        _clear_for_non_dir(ipath, dest)
+        shutil.copyfile(src, dest, follow_symlinks=False)
+        dest.chmod(safety.safe_mode(m.mode))
+        return _entry(m, ipath, FileKind.HARDLINK, link=target, size=src.stat().st_size)
+    if m.isfile():
+        _clear_for_non_dir(ipath, dest)
+        src_fh = tar.extractfile(m)
+        if src_fh is None:
+            raise TransposeError(f"cannot read {ipath!r}")
+        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as out:
+            shutil.copyfileobj(src_fh, out)
+        dest.chmod(safety.safe_mode(m.mode))
+        return _entry(m, ipath, FileKind.FILE, link="", size=m.size)
+    raise UnsafePackageError(f"{ipath!r}: unsupported tar member type {m.type!r}")
 
 
 def _entry(m: tarfile.TarInfo, ipath: str, kind: FileKind, *, link: str, size: int) -> FileEntry:
@@ -217,10 +232,27 @@ def add_payload(
             ti.linkname = e.link_target
             tar.addfile(ti)
         else:  # FILE and HARDLINK are both stored as regular files (simplest, portable)
-            src = safety.staged_path(root, e.path)
-            ti.size = src.stat().st_size
-            with src.open("rb") as fh:
+            with open_staged(root, e.path) as fh:
+                ti.size = os.fstat(fh.fileno()).st_size
                 tar.addfile(ti, fh)
+
+
+def open_staged(root: Path, install_path: str) -> IO[bytes]:
+    """Open a staged regular file for reading without following a symlink at
+    the leaf, so a manifest cannot claim a symlink to a host file is a regular
+    file and smuggle that host file into the output package."""
+    src = safety.staged_path(root, install_path)
+    try:
+        fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError as e:
+        raise TransposeError(f"{install_path!r} is listed but missing from the payload") from e
+    except OSError as e:  # ELOOP: it is a symlink
+        raise UnsafePackageError(f"{install_path!r} is listed as a file but is not one") from e
+    fh = os.fdopen(fd, "rb")
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        fh.close()
+        raise UnsafePackageError(f"{install_path!r} is listed as a file but is not one")
+    return fh
 
 
 def _parents(path: str) -> Iterable[str]:

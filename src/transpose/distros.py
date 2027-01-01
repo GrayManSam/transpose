@@ -104,13 +104,19 @@ def detect_host(os_release: Path = Path("/etc/os-release")) -> Distro | None:
     ident = fields.get("ID", "")
     version = fields.get("VERSION_ID", "")
     like = fields.get("ID_LIKE", "").split()
-    candidates = [f"{ident}:{version}", f"{ident}:{version.split('.')[0]}"]
+    nums = version.split(".")
+    short = [".".join(nums[:2]), nums[0]] if version else []
     aliases = {"rocky": "rhel", "almalinux": "rhel", "centos": "rhel", "linuxmint": "mint"}
-    if ident in aliases:
-        candidates.append(f"{aliases[ident]}:{version.split('.')[0]}")
+    names = [ident] + ([aliases[ident]] if ident in aliases else [])
+    candidates = [f"{n}:{v}" for n in names for v in [version, *short]]
     for key in candidates:
         if key in _data()["distros"]:
             return get(key)
+    codename = fields.get("UBUNTU_CODENAME", "")
+    if codename:
+        for key, entry in _data()["distros"].items():
+            if entry.get("codename") == codename:
+                return get(key)
     family_default = {
         "arch": "arch:rolling",
         "manjaro": "arch:rolling",

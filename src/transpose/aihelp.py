@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from . import safety
 from .compat import Report, Verdict
 from .model import Package
 
@@ -33,7 +34,8 @@ def needs_help(report: Report | None) -> bool:
 
 
 def prompt_file_name(pkg: Package, report: Report) -> str:
-    target = report.target.key.replace(":", "-")
+    safety.check_identity(pkg)
+    target = safety.safe_component(report.target.key.replace(":", "-"))
     return f"{pkg.name}-{pkg.version}.fix-for-{target}.md"
 
 

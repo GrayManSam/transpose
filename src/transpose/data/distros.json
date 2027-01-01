@@ -1,5 +1,5 @@
 {
-  "_comment": "Target distro profiles. glibc is the system C library version shipped at release (null = rolling or musl). Verify before release with `ldd --version` in the distro's official container image; see TODO.md.",
+  "_comment": "Target distro profiles. glibc = C library version the distro ships (null = rolling or musl), checked weekly against the official container images by .github/workflows/verify-distros.yml. codename = UBUNTU_CODENAME, used to recognise Ubuntu-based distros (Pop!_OS, Zorin, elementary ...).",
   "arch_names": {
     "x86_64":  {"deb": "amd64", "rpm": "x86_64",  "arch": "x86_64",  "apk": "x86_64"},
     "aarch64": {"deb": "arm64", "rpm": "aarch64", "arch": "aarch64", "apk": "aarch64"},
@@ -19,9 +19,9 @@
     "alpine": {"format": "apk", "libc": "musl", "mapping": "alpine"}
   },
   "distros": {
-    "ubuntu:20.04":   {"family": "debian", "glibc": "2.31", "label": "Ubuntu 20.04 LTS"},
-    "ubuntu:22.04":   {"family": "debian", "glibc": "2.35", "label": "Ubuntu 22.04 LTS"},
-    "ubuntu:24.04":   {"family": "debian", "glibc": "2.39", "label": "Ubuntu 24.04 LTS"},
+    "ubuntu:20.04":   {"family": "debian", "codename": "focal", "glibc": "2.31", "label": "Ubuntu 20.04 LTS"},
+    "ubuntu:22.04":   {"family": "debian", "codename": "jammy", "glibc": "2.35", "label": "Ubuntu 22.04 LTS"},
+    "ubuntu:24.04":   {"family": "debian", "codename": "noble", "glibc": "2.39", "label": "Ubuntu 24.04 LTS"},
     "debian:11":      {"family": "debian", "glibc": "2.31", "label": "Debian 11 bullseye"},
     "debian:12":      {"family": "debian", "glibc": "2.36", "label": "Debian 12 bookworm"},
     "debian:13":      {"family": "debian", "glibc": "2.41", "label": "Debian 13 trixie"},

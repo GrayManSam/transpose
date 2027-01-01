@@ -1,10 +1,19 @@
 """Portable tarball: the "works anywhere" fallback.
 
-Write: ``name-version-release.arch.tar.gz`` holding ``payload/`` (the files,
-root-relative), ``transpose.json`` (metadata + manifest), and ``install.sh`` /
-``uninstall.sh`` that copy into a prefix (default /usr/local; relocatable
-only when the software allows it). Read: the same layout back, so a tarball
-made by transpose can be turned into any native package later.
+Write: ``name-version-release.arch.tar.gz`` with one top directory holding
+``payload/`` (the files, root-relative), ``transpose.json`` (metadata and
+manifest), ``attrs.txt`` (mode, owner, group and path of every entry, one per
+line), ``install.sh`` / ``uninstall.sh`` and, when kept, ``scripts/`` with the
+original maintainer scripts for the user to read (never run).
+
+``install.sh`` installs into ``PREFIX`` (default ``/``) and applies the
+owners and modes from ``attrs.txt``, so a tarball unpacked by a normal user
+and installed with sudo does not leave user-owned files in /usr.
+
+Read: the same layout back, so a tarball made by transpose can be turned into
+any native package later. The staged tree decides what exists and what kind
+it is; the manifest only adds ownership, modes and config flags, and must
+agree with the tree.
 
 This file is also the reference implementation for writing a format module.
 """
@@ -12,6 +21,7 @@ This file is also the reference implementation for writing a format module.
 from __future__ import annotations
 
 import json
+import stat
 import tarfile
 from dataclasses import asdict
 from pathlib import Path
@@ -26,38 +36,69 @@ from ..model import (
     Package,
     Relation,
     Scriptlets,
+    TransposeError,
     UnsafePackageError,
 )
-from ._tar import add_payload, bytes_member, open_tar_stream, stage_members
+from ._tar import ZSTD_MAGIC, add_payload, bytes_member, open_tar_stream, stage_members
 from .base import WriteOptions
 
 MANIFEST = "transpose.json"
 PAYLOAD = "payload"
+ATTRS = "attrs.txt"
+MAX_MANIFEST_BYTES = 64 * 1024**2
 
-INSTALL_SH = """#!/bin/sh
-# Installed by transpose. Copies payload/ into PREFIX (default: /).
-# Maintainer scripts from the original package are NOT run; see scripts/.
+INSTALL_SH = r"""#!/bin/sh
+# Made by transpose. Copies payload/ into PREFIX (default: /) and applies the
+# owners and modes listed in attrs.txt. The original package's maintainer
+# scripts are NOT run; they are in scripts/ for you to read.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 prefix=${PREFIX:-/}
-if [ "$(id -u)" -ne 0 ] && [ "$prefix" = / ]; then
-  echo "Run as root (sudo), or set PREFIX=\\$HOME/.local for a user install." >&2
+prefix=${prefix%/}
+root=0
+[ "$(id -u)" -eq 0 ] && root=1
+if [ "$root" -eq 0 ] && [ -z "$prefix" ]; then
+  echo "Run as root (sudo), or set PREFIX=\$HOME/.local for a user install." >&2
   exit 1
 fi
+list="$here/installed-files.txt"
+: > "$list"
 cd "$here/payload"
-find . -type d -exec mkdir -p "$prefix/{}" \\;
-find . ! -type d -exec cp -a {} "$prefix/{}" \\;
-find . ! -type d | sed 's|^\\.||' > "$here/installed-files.txt"
-echo "Installed into $prefix. Remove with: $here/uninstall.sh"
+while read -r mode owner group path; do
+  src=".$path"
+  dst="$prefix$path"
+  if [ -d "$src" ] && [ ! -L "$src" ]; then
+    [ -d "$dst" ] && continue          # never re-own or re-mode an existing directory
+    mkdir -p "$dst"
+    printf 'd %s\n' "$path" >> "$list"
+  else
+    mkdir -p "$(dirname "$dst")"
+    rm -f "$dst"
+    cp -P "$src" "$dst"
+    printf 'f %s\n' "$path" >> "$list"
+  fi
+  if [ "$root" -eq 1 ]; then
+    chown -h "$owner:$group" "$dst" 2>/dev/null || chown -h 0:0 "$dst"
+  fi
+  [ -L "$dst" ] || chmod "$mode" "$dst"   # after chown, which clears setuid
+done < "$here/attrs.txt"
+echo "Installed into ${prefix:-/}. Remove with: $here/uninstall.sh"
 """
 
-UNINSTALL_SH = """#!/bin/sh
+UNINSTALL_SH = r"""#!/bin/sh
+# Removes what install.sh recorded: files first, then the directories it
+# created, deepest first, and only if they are empty.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 prefix=${PREFIX:-/}
-[ -f "$here/installed-files.txt" ] || { echo "nothing recorded" >&2; exit 1; }
-while IFS= read -r f; do rm -f -- "$prefix$f"; done < "$here/installed-files.txt"
-echo "Removed files listed in installed-files.txt (directories left in place)."
+prefix=${prefix%/}
+list="$here/installed-files.txt"
+[ -f "$list" ] || { echo "nothing recorded in $list" >&2; exit 1; }
+grep '^f ' "$list" | cut -c3- | while IFS= read -r p; do rm -f -- "$prefix$p"; done
+grep '^d ' "$list" | cut -c3- | sort -r | while IFS= read -r p; do
+  rmdir -- "$prefix$p" 2>/dev/null || true
+done
+echo "Removed the files listed in $list."
 """
 
 
@@ -65,57 +106,77 @@ class TarballReader:
     format = Format.TARBALL
 
     def sniff(self, path: Path, head: bytes) -> bool:
-        if not tarfile.is_tarfile(path) and not head.startswith(b"\x28\xb5\x2f\xfd"):
+        if not head.startswith(ZSTD_MAGIC) and not _is_tar(path):
             return False
         try:
             with path.open("rb") as fh, open_tar_stream(fh) as tar:
-                for m in tar:
-                    parts = m.name.lstrip("./").split("/")
-                    if len(parts) >= 2 and parts[1] == MANIFEST:
+                for i, m in enumerate(tar):
+                    if _manifest_top(safety.normalize_member(m.name)) is not None:
                         return True
-                    if parts[0] == MANIFEST:
-                        return True
-        except (tarfile.TarError, OSError):
+                    if i > 64:  # the manifest is written first; do not scan huge tars
+                        return False
+        except (tarfile.TarError, OSError, UnsafePackageError):
             return False
         return False
 
     def read(self, path: Path, staging: Path) -> Package:
-        meta: dict[str, Any] = {}
+        found: list[tuple[str, bytes]] = []
 
-        def is_meta(ipath: str) -> bool:
-            parts = ipath.strip("/").split("/")
-            return PAYLOAD not in parts[:2]
+        def is_manifest(ipath: str) -> bool:
+            return _manifest_top(ipath) is not None
 
         def grab(ipath: str, _m: tarfile.TarInfo, data: bytes | None) -> None:
-            if ipath.endswith("/" + MANIFEST) and data is not None:
-                meta.update(json.loads(data.decode("utf-8")))
+            if data is None:
+                raise UnsafePackageError(f"{ipath} is not a regular file")
+            found.append((ipath, data))
 
-        staging.mkdir(parents=True, exist_ok=True)
         raw = staging.parent / "raw"
-        with path.open("rb") as fh, open_tar_stream(fh) as tar:
-            stage_members(tar, raw, skip=is_meta, on_skipped=grab)
-        if not meta:
-            raise UnsafePackageError(f"{path.name}: no {MANIFEST}")
-        top = next(p for p in raw.iterdir() if p.is_dir())
-        staging.rmdir()
-        if (top / PAYLOAD).exists():
-            (top / PAYLOAD).rename(staging)
+        budget = safety.ExtractBudget()
+        try:
+            with path.open("rb") as fh, open_tar_stream(fh) as tar:
+                staged = stage_members(tar, raw, skip=is_manifest, on_skipped=grab, budget=budget)
+        except tarfile.TarError as e:
+            raise TransposeError(f"{path.name}: damaged tarball ({e})") from e
+        if len(found) != 1:
+            raise UnsafePackageError(f"{path.name}: expected one {MANIFEST}, found {len(found)}")
+        mpath, data = found[0]
+        if len(data) > MAX_MANIFEST_BYTES:
+            raise UnsafePackageError(f"{MANIFEST} is larger than {MAX_MANIFEST_BYTES} bytes")
+        top = _manifest_top(mpath) or ""
+        payload_prefix = f"{top}/{PAYLOAD}" if top else f"/{PAYLOAD}"
+        on_disk = {
+            e.path[len(payload_prefix) :]: e
+            for e in staged
+            if e.path.startswith(payload_prefix + "/")
+        }
+        src_payload = raw / payload_prefix.lstrip("/")
+        staging.parent.mkdir(parents=True, exist_ok=True)
+        if src_payload.is_dir() and not src_payload.is_symlink():
+            src_payload.rename(staging)
         else:
             staging.mkdir()
-        return _from_manifest(meta, staging)
+        try:
+            manifest = json.loads(data.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as e:
+            raise TransposeError(f"{MANIFEST} is not valid JSON: {e}") from e
+        return _from_manifest(manifest, staging, on_disk)
 
 
 class TarballWriter:
     format = Format.TARBALL
 
     def file_name(self, pkg: Package, opts: WriteOptions) -> str:
-        return f"{pkg.name}-{pkg.version}-{pkg.release}.{pkg.arch}.tar.gz"
+        safety.check_identity(pkg)
+        return f"{pkg.name}-{pkg.version}-{pkg.release or '0'}.{pkg.arch}.tar.gz"
 
     def write(self, pkg: Package, opts: WriteOptions) -> Path:
+        opts.out_dir.mkdir(parents=True, exist_ok=True)
         out = opts.out_dir / self.file_name(pkg, opts)
         top = out.name.removesuffix(".tar.gz") + "/"
+        attrs = _attrs(pkg)
         with tarfile.open(out, "w:gz", format=tarfile.PAX_FORMAT) as tar:
             bytes_member(tar, top + MANIFEST, json.dumps(_to_manifest(pkg), indent=2).encode())
+            bytes_member(tar, top + ATTRS, attrs.encode())
             bytes_member(tar, top + "install.sh", INSTALL_SH.encode(), 0o755)
             bytes_member(tar, top + "uninstall.sh", UNINSTALL_SH.encode(), 0o755)
             if opts.keep_scripts:
@@ -123,6 +184,38 @@ class TarballWriter:
                     bytes_member(tar, f"{top}scripts/{name}", body.encode(), 0o644)
             add_payload(tar, pkg, prefix=top + PAYLOAD + "/")
         return out
+
+
+# ── helpers ──────────────────────────────────────────────────────────────────
+
+
+def _is_tar(path: Path) -> bool:
+    try:
+        return tarfile.is_tarfile(path)
+    except OSError:
+        return False
+
+
+def _manifest_top(ipath: str) -> str | None:
+    """'/top/transpose.json' -> '/top'; '/transpose.json' -> ''; else None."""
+    parts = ipath.strip("/").split("/")
+    if parts == [MANIFEST]:
+        return ""
+    if len(parts) == 2 and parts[1] == MANIFEST:
+        return "/" + parts[0]
+    return None
+
+
+def _attrs(pkg: Package) -> str:
+    lines = []
+    for e in sorted(pkg.files, key=lambda f: f.path):
+        safety.check_listable(e.path)
+        safety.check_account("owner", e.owner)
+        safety.check_account("group", e.group)
+        if e.path != e.path.strip():
+            raise UnsafePackageError(f"path has leading or trailing spaces: {e.path!r}")
+        lines.append(f"{stat.S_IMODE(e.mode):04o} {e.owner} {e.group} {e.path}")
+    return "".join(line + "\n" for line in lines)
 
 
 def _to_manifest(pkg: Package) -> dict[str, Any]:
@@ -156,42 +249,127 @@ def _dep_json(d: Dependency) -> dict[str, Any]:
     }
 
 
-def _dep_from(j: dict[str, Any]) -> Dependency:
+# ── validation of untrusted manifests ────────────────────────────────────────
+
+
+class _Bad(TransposeError):
+    pass
+
+
+def _str(m: dict[str, Any], key: str, default: str = "") -> str:
+    v = m.get(key, default)
+    if v is None:
+        return default
+    if not isinstance(v, str):
+        raise _Bad(f"{MANIFEST}: {key} must be a string")
+    return v
+
+
+def _int(m: dict[str, Any], key: str, default: int, lo: int, hi: int) -> int:
+    v = m.get(key, default)
+    if isinstance(v, bool) or not isinstance(v, int) or not lo <= v <= hi:
+        raise _Bad(f"{MANIFEST}: {key} must be a whole number from {lo} to {hi}")
+    return v
+
+
+def _dep_from(j: Any, depth: int = 0) -> Dependency:
+    if not isinstance(j, dict) or depth > 4:
+        raise _Bad(f"{MANIFEST}: bad dependency entry")
     alts = j.get("alternatives") or []
-    return Dependency(
-        str(j["name"]),
-        str(j.get("op", "")),
-        str(j.get("version", "")),
-        tuple(_dep_from(a) for a in alts),
+    if not isinstance(alts, list):
+        raise _Bad(f"{MANIFEST}: alternatives must be a list")
+    try:
+        return Dependency(
+            _str(j, "name"),
+            _str(j, "op"),
+            _str(j, "version"),
+            tuple(_dep_from(a, depth + 1) for a in alts),
+        )
+    except ValueError as e:
+        raise _Bad(f"{MANIFEST}: {e}") from e
+
+
+_FILE_KEYS = {f for f in FileEntry.__dataclass_fields__}
+
+
+def _file_from(j: Any, on_disk: dict[str, FileEntry]) -> FileEntry:
+    if not isinstance(j, dict) or not set(j) <= _FILE_KEYS:
+        raise _Bad(f"{MANIFEST}: bad file entry {j!r:.80}")
+    path = safety.normalize_member(_str(j, "path"))
+    safety.check_listable(path)
+    try:
+        kind = FileKind(_str(j, "kind"))
+    except ValueError as e:
+        raise _Bad(f"{MANIFEST}: bad file kind for {path}") from e
+    owner, group = _str(j, "owner", "root"), _str(j, "group", "root")
+    safety.check_account("owner", owner)
+    safety.check_account("group", group)
+    staged = on_disk.get(path)
+    if staged is None and kind is not FileKind.DIR:
+        raise TransposeError(f"{MANIFEST} lists {path} but the payload does not contain it")
+    if staged is not None:
+        same = staged.kind is kind or {staged.kind, kind} <= {FileKind.FILE, FileKind.HARDLINK}
+        if not same:
+            raise UnsafePackageError(
+                f"{MANIFEST} says {path} is a {kind.value}, the payload has a {staged.kind.value}"
+            )
+    return FileEntry(
+        path=path,
+        kind=kind,
+        mode=_int(j, "mode", 0o644, 0, 0o7777),
+        owner=owner,
+        group=group,
+        size=staged.size if staged else 0,
+        link_target=staged.link_target if staged else "",
+        is_config=bool(j.get("is_config", False)),
+        mtime=_int(j, "mtime", 0, 0, 2**40),
     )
 
 
-def _from_manifest(m: dict[str, Any], staging: Path) -> Package:
+def _from_manifest(m: Any, staging: Path, on_disk: dict[str, FileEntry]) -> Package:
+    if not isinstance(m, dict):
+        raise _Bad(f"{MANIFEST} must be a JSON object")
+    if m.get("transpose_manifest") != 1:
+        raise _Bad(f"{MANIFEST}: unknown manifest version {m.get('transpose_manifest')!r}")
     rels = m.get("relations") or {}
-    files = []
-    for f in m.get("files") or []:
-        f = dict(f)
-        f["kind"] = FileKind(f["kind"])
-        safety.normalize_member(f["path"])
-        files.append(FileEntry(**f))
-    return Package(
-        name=str(m["name"]),
-        version=str(m["version"]),
-        release=str(m.get("release", "1")),
-        epoch=int(m.get("epoch", 0)),
-        arch=str(m.get("arch", "noarch")),
-        summary=str(m.get("summary", "")),
-        description=str(m.get("description", "")),
-        license=str(m.get("license", "")),
-        url=str(m.get("url", "")),
-        maintainer=str(m.get("maintainer", "")),
-        vendor=str(m.get("vendor", "")),
-        group=str(m.get("group", "")),
-        relations={Relation(k): [_dep_from(d) for d in v] for k, v in rels.items()},
-        scripts=Scriptlets(**(m.get("scripts") or {})),
-        files=files,
+    files = m.get("files") or []
+    scripts = m.get("scripts") or {}
+    if not isinstance(rels, dict) or not isinstance(files, list) or not isinstance(scripts, dict):
+        raise _Bad(f"{MANIFEST}: relations, files and scripts have the wrong types")
+    try:
+        relations = {Relation(k): [_dep_from(d) for d in v] for k, v in rels.items()}
+    except (ValueError, TypeError) as e:
+        raise _Bad(f"{MANIFEST}: bad relations ({e})") from e
+    script_keys = set(Scriptlets.__dataclass_fields__)
+    if not set(scripts) <= script_keys or not all(isinstance(v, str) for v in scripts.values()):
+        raise _Bad(f"{MANIFEST}: bad scripts")
+    entries = [_file_from(f, on_disk) for f in files]
+    listed = {e.path for e in entries}
+    extra = sorted(p for p in on_disk if p not in listed)
+    pkg = Package(
+        name=_str(m, "name"),
+        version=_str(m, "version"),
+        release=_str(m, "release", "1"),
+        epoch=_int(m, "epoch", 0, 0, 2**31 - 1),
+        arch=_str(m, "arch", "noarch"),
+        summary=_str(m, "summary"),
+        description=_str(m, "description"),
+        license=_str(m, "license"),
+        url=_str(m, "url"),
+        maintainer=_str(m, "maintainer"),
+        vendor=_str(m, "vendor"),
+        group=_str(m, "group"),
+        relations=relations,
+        scripts=Scriptlets(**scripts),
+        files=entries + [on_disk[p] for p in extra],
         payload_root=staging,
     )
+    if extra:
+        pkg.note(
+            f"{len(extra)} payload files were not in the manifest; kept with their tar attributes"
+        )
+    safety.check_identity(pkg)
+    return pkg
 
 
 READER = TarballReader()
