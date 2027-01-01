@@ -213,9 +213,27 @@ def _read_stream(fh: IO[bytes], limit: int) -> tuple[bytes, int]:
     return bytes(out), end
 
 
-def _tar_names(blob: bytes) -> list[tarfile.TarInfo]:
+_CONTROL_ENTRIES = 1000  # .PKGINFO, a few scripts, triggers: far below this
+
+
+def _checked_members(blob: bytes, what: str) -> list[tarfile.TarInfo]:
+    """The members of an inflated control or signature tar, each checked: safe
+    name, no special files, no sparse members (their logical size is not in the
+    blob), and at most _CONTROL_MAX logical bytes and _CONTROL_ENTRIES entries."""
     with tarfile.open(fileobj=io.BytesIO(blob), mode="r:", tarinfo=BoundedTarInfo) as tar:
-        return tar.getmembers()
+        members = tar.getmembers()
+    if len(members) > _CONTROL_ENTRIES:
+        raise UnsafePackageError(f"apk {what} has more than {_CONTROL_ENTRIES} entries")
+    total = 0
+    for m in members:
+        name = safety.normalize_member(m.name)
+        safety.refuse_special(name, _mode(m))
+        if m.issparse():
+            raise UnsafePackageError(f"apk {what}: sparse member {name}; refusing")
+        total += m.size
+        if total > _CONTROL_MAX:
+            raise UnsafePackageError(f"apk {what} holds more than {_CONTROL_MAX} bytes")
+    return members
 
 
 class _Control:
@@ -228,16 +246,20 @@ class _Control:
 def _read_control(fh: IO[bytes]) -> _Control:
     ctl = _Control()
     blob, end = _read_stream(fh, _CONTROL_MAX)
-    members = _tar_names(blob)
+    members = _checked_members(blob, "control")
     if members and members[0].name.startswith(".SIGN."):
+        # the signature stream: only .SIGN.* files belong here (abuild-sign)
+        for m in members:
+            if not (m.isfile() and m.name.startswith(".SIGN.")):
+                raise UnsafePackageError(f"apk signature stream holds {m.name!r}; refusing")
         ctl.signed = True
         blob, end = _read_stream(fh, _CONTROL_MAX)
+        members = _checked_members(blob, "control")
     with tarfile.open(fileobj=io.BytesIO(blob), mode="r:", tarinfo=BoundedTarInfo) as tar:
-        for m in tar.getmembers():
-            name = safety.normalize_member(m.name)
-            safety.refuse_special(name, _mode(m))
+        for m in members:
             if m.isfile():
                 data = tar.extractfile(m)
+                name = safety.normalize_member(m.name)
                 ctl.files[name.lstrip("/")] = data.read() if data else b""
     ctl.data_offset = end
     return ctl

@@ -350,6 +350,7 @@ def _make_apk(
     datahash: str | None = None,
     signature: bool = False,
     extra_control: list[tuple[tarfile.TarInfo, bytes]] | None = None,
+    extra_signature: list[tuple[tarfile.TarInfo, bytes]] | None = None,
 ) -> Path:
     data_gz = gzip.compress(_cut_tar(data_members, cut=False), mtime=0)
     digest = hashlib.sha256(data_gz).hexdigest() if datahash is None else datahash
@@ -357,7 +358,7 @@ def _make_apk(
     control = [(_member(".PKGINFO", info), info), *(extra_control or [])]
     blob = gzip.compress(_cut_tar(control, cut=True), mtime=0) + data_gz
     if signature:
-        sig = [(_member(".SIGN.RSA.test.rsa.pub", b"x" * 64), b"x" * 64)]
+        sig = [(_member(".SIGN.RSA.test.rsa.pub", b"x" * 64), b"x" * 64), *(extra_signature or [])]
         blob = gzip.compress(_cut_tar(sig, cut=True), mtime=0) + blob
     out = tmp_path / "evil-1.0-r0.apk"
     out.write_bytes(blob)
@@ -370,6 +371,22 @@ def test_signed_package_reads_with_note(tmp_path: Path) -> None:
     pkg = READER.read(src, tmp_path / "stage" / "root")
     assert [f.path for f in pkg.files] == ["/usr/bin/x"]
     assert any("signature not verified" in n for n in pkg.info)
+
+
+def test_signature_stream_with_other_members_is_refused(tmp_path: Path) -> None:
+    extra = [(_member(".PKGINFO", b"pkgname = x\n"), b"pkgname = x\n")]
+    src = _make_apk(
+        tmp_path, [(_member("usr/bin/x", b"y"), b"y")], signature=True, extra_signature=extra
+    )
+    with pytest.raises(UnsafePackageError, match="signature stream"):
+        READER.read(src, tmp_path / "stage" / "root")
+
+
+def test_control_with_too_many_entries_is_refused(tmp_path: Path) -> None:
+    extra = [(_member(f".trigger{i}", b""), b"") for i in range(1001)]
+    src = _make_apk(tmp_path, [(_member("usr/bin/x", b"y"), b"y")], extra_control=extra)
+    with pytest.raises(UnsafePackageError, match="entries"):
+        READER.read(src, tmp_path / "stage" / "root")
 
 
 def test_datahash_mismatch_is_refused(tmp_path: Path) -> None:
