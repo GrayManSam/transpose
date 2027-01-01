@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from transpose import safety
 from transpose.formats import WriteOptions, detect
 from transpose.formats import rpm as rpmfmt
 from transpose.formats.rpm import READER, WRITER
@@ -347,11 +348,11 @@ def test_hard_link_set_is_staged(tmp_path: Path) -> None:
 def test_hard_link_copies_are_charged_to_the_budget(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    small = rpmfmt.safety.ExtractBudget
-    monkeypatch.setattr(rpmfmt.safety, "ExtractBudget", lambda: small(max_total=20))
+    small = safety.ExtractBudget
+    monkeypatch.setattr(safety, "ExtractBudget", lambda: small(max_total=20))
     with pytest.raises(UnsafePackageError, match="more than 20 bytes"):
         READER.read(_write(tmp_path, _link_set(50)), tmp_path / "bytes")
-    monkeypatch.setattr(rpmfmt.safety, "ExtractBudget", lambda: small(max_entries=20))
+    monkeypatch.setattr(safety, "ExtractBudget", lambda: small(max_entries=20))
     with pytest.raises(UnsafePackageError, match="more than 20 entries"):
         READER.read(_write(tmp_path, _link_set(50)), tmp_path / "entries")
     staged = [p for p in (tmp_path / "entries").rglob("*") if p.is_file()]
@@ -383,7 +384,7 @@ def test_file_name(sample_package: Package) -> None:
 def test_missing_rpmbuild(
     sample_package: Package, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(rpmfmt.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
     with pytest.raises(MissingToolError) as err:
         WRITER.write(sample_package, WriteOptions(out_dir=tmp_path))
     assert err.value.tool == "rpmbuild"

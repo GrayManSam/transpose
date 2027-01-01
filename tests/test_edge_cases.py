@@ -114,7 +114,9 @@ def test_manifest_cannot_turn_a_symlink_into_a_file(tmp_path: Path) -> None:
         "arch": "noarch",
         "files": [{"path": "/leak", "kind": "file", "mode": 420}],
     }
-    payload = [(_ti("leak", tarfile.SYMTYPE, str(secret)), None)]
+    payload: list[tuple[tarfile.TarInfo, bytes | None]] = [
+        (_ti("leak", tarfile.SYMTYPE, str(secret)), None)
+    ]
     src = _hostile_tarball(tmp_path, manifest, payload)
     with pytest.raises(UnsafePackageError):
         pkg = READER.read(src, tmp_path / "stage" / "root")

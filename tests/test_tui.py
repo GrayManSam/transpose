@@ -22,11 +22,13 @@ pytest.importorskip("textual")
 
 from textual.geometry import Region  # noqa: E402
 from textual.pilot import Pilot  # noqa: E402
+from textual.widget import Widget  # noqa: E402
 from textual.widgets import Button, DataTable, Input, OptionList, Static  # noqa: E402
 from textual.worker import WorkerState  # noqa: E402
 
 from transpose import convert, distros  # noqa: E402
 from transpose.compat import Report, Verdict  # noqa: E402
+from transpose.formats import _tar  # noqa: E402
 from transpose.formats.base import WriteOptions  # noqa: E402
 from transpose.formats.tarball import WRITER as TARBALL  # noqa: E402
 from transpose.model import Format, Package, TransposeError  # noqa: E402
@@ -92,6 +94,11 @@ def drive(
         asyncio.run(main())
     finally:
         app.state.drop_plan()  # as transpose.tui.app.run does: no staging left in /tmp
+
+
+def focused(app: WizardApp) -> Widget | None:
+    """The focused widget, read fresh each call (no narrowing carried over)."""
+    return app.screen.focused
 
 
 async def settle(pilot: Pilot[int]) -> None:
@@ -967,9 +974,9 @@ def test_o_jumps_to_the_output_folder(pkg_dir: Path, pkg_file: Path, tmp_path: P
         await to_report(pilot, pkg_file)
         await pilot.press("o")
         box = app.screen.query_one("#out-dir", Input)
-        assert app.screen.focused is box
+        assert focused(app) is box
         await pilot.press("ctrl+a", "ctrl+k", *str(other), "enter")
-        assert app.screen.focused is app.screen.query_one("#write", Button)
+        assert focused(app) is app.screen.query_one("#write", Button)
         assert f"Will write: {other / OUT_NAME}" in text(app)
         await pilot.press("enter")  # on the focused Write button
         await settle(pilot)
@@ -1009,7 +1016,7 @@ def slow_payload(monkeypatch: pytest.MonkeyPatch) -> Gate:
     from transpose.formats import tarball
 
     gate = Gate()
-    real = tarball.add_payload
+    real = _tar.add_payload  # the function tarball imported
 
     def held(*args: Any, **kwargs: Any) -> None:
         gate.hold()

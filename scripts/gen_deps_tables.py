@@ -159,9 +159,9 @@ def scan_deb(path: Path, sonames: set[str], cmds: set[str]) -> Found:
             rank[(key, pname)] = min(prio, rank.get((key, pname), prio))
             found.setdefault(key, set()).add(pname)
     # Prefer the multiarch directory when a soname shows up in several places.
-    for key, pkgs in found.items():
-        best = min(rank[(key, p)] for p in pkgs)
-        found[key] = {p for p in pkgs if rank[(key, p)] == best}
+    for key, names in found.items():
+        best = min(rank[(key, p)] for p in names)
+        found[key] = {p for p in names if rank[(key, p)] == best}
     return found
 
 

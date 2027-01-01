@@ -15,7 +15,14 @@ from transpose import aihelp, cli, convert, distros, formats, safety
 from transpose.compat import Report, Verdict
 from transpose.formats import WriteOptions, _tar
 from transpose.formats.tarball import READER, WRITER
-from transpose.model import FileEntry, FileKind, Package, TransposeError, UnsafePackageError
+from transpose.model import (
+    FileEntry,
+    FileKind,
+    Format,
+    Package,
+    TransposeError,
+    UnsafePackageError,
+)
 
 
 def _add(t: tarfile.TarFile, name: str, data: bytes | None = None, **kw: object) -> None:
@@ -280,7 +287,7 @@ def test_registry_reports_broken_format_module(monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr(importlib, "import_module", broken)
     with pytest.raises(ModuleNotFoundError):
-        formats.reader_for(formats.Format.DEB)
+        formats.reader_for(Format.DEB)
 
 
 def test_inspect_missing_file_is_clean(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:

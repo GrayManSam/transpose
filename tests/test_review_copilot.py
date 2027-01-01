@@ -41,12 +41,14 @@ def _unpacked(pkg: Package, tmp: Path) -> Path:
     return next((tmp / "u").iterdir())
 
 
-def _sh(
-    top: Path, script: str, env: dict[str, str], **kw: object
-) -> subprocess.CompletedProcess[str]:
+def _sh(top: Path, script: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["sh", str(top / script)], env={**os.environ, **env}, capture_output=True, text=True, **kw
-    )  # type: ignore[call-overload,no-any-return]
+        ["sh", str(top / script)],
+        env={**os.environ, **env},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
 
 # #5 ─ unknown owner must not become a setuid-root binary ───────────────────

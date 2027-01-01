@@ -219,12 +219,13 @@ def test_negative_relations_left_out_are_yellow(tmp_path: Path) -> None:
 
 def test_verdict_is_the_worst_finding() -> None:
     r = Report(distros.get("fedora:43"))
-    assert r.verdict is Verdict.GREEN
+    seen = [r.verdict]
     r.add(Verdict.YELLOW, "y")
-    assert r.verdict is Verdict.YELLOW
+    seen.append(r.verdict)
     r.add(Verdict.RED, "r")
     r.add(Verdict.GREEN, "g")
-    assert r.verdict is Verdict.RED
+    seen.append(r.verdict)
+    assert seen == [Verdict.GREEN, Verdict.YELLOW, Verdict.RED]
 
 
 def test_rpm_system_user_is_one_yellow_finding(tmp_path: Path) -> None:

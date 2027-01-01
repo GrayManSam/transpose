@@ -57,5 +57,6 @@ ignore = ["S101", "S603", "S607"]
 [tool.mypy]
 python_version = "3.12"
 strict = true
-packages = ["transpose"]
+# the package, its tests and the maintainer scripts: all strict
+files = ["src/transpose", "tests", "scripts"]
 mypy_path = "src"
