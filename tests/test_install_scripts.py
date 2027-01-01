@@ -65,7 +65,7 @@ def test_install_refuses_root_prefix_as_user(sample_package: Package, tmp_path: 
     assert r.returncode == 1 and "sudo" in r.stderr
 
 
-def test_install_keeps_existing_directories_untouched(sample_package: Package, tmp_path: Path) -> None:
+def test_install_keeps_existing_dirs(sample_package: Package, tmp_path: Path) -> None:
     top = _unpack(sample_package, tmp_path)
     prefix = tmp_path / "prefix"
     (prefix / "usr/bin").mkdir(parents=True)
