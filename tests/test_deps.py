@@ -167,9 +167,9 @@ def test_rpm_to_ubuntu() -> None:
     assert rows["libx.so.1()(64bit)"].how == "dropped"
     assert rows["x-tools"].target == D("x-tools")
     assert [str(d) for d in pkg.relations[Relation.DEPENDS]] == [
-        "libssl3t64",
+        "libssl3t64 >= 3.0.7",
         "somethingweird",
-    ]  # deduplicated: both OpenSSL rows give libssl3t64
+    ]  # both OpenSSL rows give libssl3t64: the bound one stands for the bare one
     assert pkg.relations[Relation.PROVIDES] == [D("x-tools")]
 
 
@@ -398,6 +398,65 @@ def test_soname_evidence_on_musl_target(tmp_path: Path) -> None:
     rows = map_relations(pkg, distros.get("alpine:3.21"))
     libc = next(r for r in rows if r.source.name == "libc.so.6")
     assert libc.how == "missing" and "Alpine" in libc.note
+
+
+def _add(pkg: Package, entry: FileEntry, data: bytes | None = None) -> None:
+    assert pkg.payload_root is not None
+    dest = pkg.payload_root / entry.path.lstrip("/")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if data is not None:
+        dest.write_bytes(data)
+    pkg.files.append(entry)
+
+
+def test_a_non_library_file_named_like_a_soname_provides_nothing(tmp_path: Path) -> None:
+    pkg = _elf_package(tmp_path, ("libz.so.1",))
+    _add(pkg, FileEntry("/usr/share/doc/app/libz.so.1", FileKind.FILE, 0o644), b"notes\n")
+    rows = map_relations(pkg, distros.get("fedora:43"))
+    assert any(r.source.name == "libz.so.1" and r.how == "soname" for r in rows)
+
+
+def test_in_package_symlink_to_a_shipped_library_provides_its_name(tmp_path: Path) -> None:
+    pkg = _elf_package(tmp_path, ("libown.so.1", "libalias.so.2", "libz.so.1"))
+    _add(
+        pkg, FileEntry("/usr/lib/libalias.so.2", FileKind.SYMLINK, 0o777, link_target="libown.so.1")
+    )
+    # a symlink named libz.so.1 that leads nowhere in the package provides nothing
+    _add(
+        pkg, FileEntry("/usr/lib/libz.so.1", FileKind.SYMLINK, 0o777, link_target="/lib/libz.so.1")
+    )
+    rows = {r.source.name: r for r in map_relations(pkg, distros.get("fedora:43"))}
+    assert "libown.so.1" not in rows and "libalias.so.2" not in rows
+    assert rows["libz.so.1"].how == "soname"
+
+
+@pytest.mark.parametrize("rel", [Relation.SUGGESTS, Relation.CONFLICTS, Relation.RECOMMENDS])
+def test_only_depends_cover_a_needed_library(tmp_path: Path, rel: Relation) -> None:
+    pkg = _elf_package(tmp_path, ("libz.so.1",), Format.APK)
+    pkg.relations = {rel: [D("so:libz.so.1")]}
+    rows = map_relations(pkg, distros.get("alpine:3.21"))
+    assert any(r.source.name == "libz.so.1" and r.how == "soname" for r in rows)
+    assert D("zlib") in pkg.relations[Relation.DEPENDS]
+
+
+def test_a_dropped_library_is_not_added_back(tmp_path: Path) -> None:
+    pkg = _elf_package(tmp_path, ("libz.so.1",))
+    rows = map_relations(pkg, distros.get("fedora:43"), Overrides.parse([], ["libz.so.1"]))
+    assert not any(r.source.name == "libz.so.1" for r in rows)
+
+
+def test_every_distinct_bound_survives_dedup() -> None:
+    pkg, _rows = _map(Format.DEB, [D("testlib", ">=", "1"), D("testlib", "<", "3")], "debian:12")
+    assert pkg.relations[Relation.DEPENDS] == [D("testlib", ">=", "1"), D("testlib", "<", "3")]
+
+
+def test_bare_and_versioned_rows_for_one_name_keep_the_bound() -> None:
+    pkg, _rows = _map(Format.RPM, [D("/sbin/ldconfig"), D("glibc", ">=", "2.34")], "fedora:43")
+    assert pkg.relations[Relation.DEPENDS] == [D("glibc", ">=", "2.34")]
+    pkg, _rows = _map(
+        Format.RPM, [D("glibc"), D("glibc", ">=", "2.34"), D("glibc")], "arch:rolling"
+    )
+    assert pkg.relations[Relation.DEPENDS] == [D("glibc", ">=", "2.34")]
 
 
 def test_tarball_source_searches_every_family() -> None:

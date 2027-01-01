@@ -37,11 +37,12 @@ from dataclasses import dataclass, field
 from ..distros import Distro, canonical_arch
 from ..model import Dependency, FileKind, Format, Package, Relation, TransposeError
 from ..safety import staged_path
-from .elf import ElfError, ElfInfo, device_dir, is_elf, read_elf
+from .elf import ET_DYN, ElfError, ElfInfo, device_dir, is_elf, read_elf
 from .tables import name_index, tables
 
 BIN_DIRS = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 MAX_ELF_FILES = 20_000
+_MAX_LINK_HOPS = 40  # the kernel's own symlink limit (path_resolution(7))
 
 _RPM_SONAME = re.compile(r"^([^\s()]+\.so(?:\.[^\s()]+)?)\(([^()]*)\)(?:\(64bit\))?$")
 _ARCH_SONAME_VERSION = re.compile(r"^(\d[\w.]*)-(?:32|64)$")
@@ -335,6 +336,26 @@ class _Mapper:
         return [MappingResult(rel, dep, combined, how, note)]
 
 
+def _bundled_libraries(pkg: Package, elves: list[ElfFile]) -> set[str]:
+    """Library names the package itself satisfies: the soname of each shared
+    object it ships for the host CPU, its file name, and the names of in-package
+    symlinks and hard links that lead to it. Other files (a doc called libz.so.1)
+    provide nothing."""
+    libs = {e.path for e in elves if e.info.elf_type == ET_DYN}
+    provided = {e.info.soname for e in elves if e.info.elf_type == ET_DYN and e.info.soname}
+    links = {f.path: f for f in pkg.files if f.kind in (FileKind.SYMLINK, FileKind.HARDLINK)}
+    for path in [*libs, *links]:
+        target, hops = path, 0
+        while target in links and hops < _MAX_LINK_HOPS:
+            f = links[target]
+            base = posixpath.dirname(target) if f.kind is FileKind.SYMLINK else "/"
+            target = posixpath.normpath(posixpath.join(base, f.link_target))
+            hops += 1
+        if target in libs:
+            provided.add(posixpath.basename(path))
+    return provided
+
+
 def _evidence(
     pkg: Package, target: Distro, covered: set[str], handled: set[str]
 ) -> list[MappingResult]:
@@ -346,8 +367,7 @@ def _evidence(
     t = tables()
     arch = canonical_arch(pkg.arch)
     elves = [e for e in scan_payload(pkg)[0] if e.runs and (not arch or e.info.arch == arch)]
-    provided = {e.info.soname for e in elves if e.info.soname}
-    provided |= {posixpath.basename(f.path) for f in pkg.files}
+    provided = _bundled_libraries(pkg, elves)
     needers: dict[str, list[str]] = {}
     for e in elves:
         for so in e.info.needed:
@@ -374,11 +394,15 @@ def map_relations(
 ) -> list[MappingResult]:
     mapper = _Mapper(pkg, target, overrides or Overrides())
     rows: list[MappingResult] = []
-    handled: set[str] = set()
+    # Libraries a declared dependency (or the user's --map/--drop-dep) already
+    # speaks for. Only Depends count: a Suggests or a Conflicts on a library
+    # does not make it available.
+    handled: set[str] = set(mapper.overrides.drop) | set(mapper.overrides.rename)
     for rel, deps in pkg.relations.items():
         for dep in deps:
             rows += mapper.group(rel, dep)
-            handled.update(k for d in (dep, *dep.alternatives) if (k := table_key(d)))
+            if rel is Relation.DEPENDS:
+                handled.update(k for d in (dep, *dep.alternatives) if (k := table_key(d)))
     covered = {
         n
         for r in rows
@@ -391,7 +415,14 @@ def map_relations(
         if r.target is None:
             continue
         bucket = new.setdefault(r.relation, [])
-        if all(d.name != r.target.name for d in bucket):
+        if r.target not in bucket:  # only exact duplicates; every bound is kept
             bucket.append(r.target)
-    pkg.relations = new
+    pkg.relations = {rel: _drop_covered(deps) for rel, deps in new.items()}
     return rows
+
+
+def _drop_covered(deps: list[Dependency]) -> list[Dependency]:
+    """Drop a bare ``name`` when a versioned ``name op version`` is also there:
+    the bound says everything the bare name did."""
+    bounded = {d.name for d in deps if d.op and not d.alternatives}
+    return [d for d in deps if d.op or d.alternatives or d.name not in bounded]
