@@ -540,9 +540,10 @@ def _pkginfo(
     ]
     if pkg.maintainer:
         lines.append(f"maintainer = {pkg.maintainer}")
-    lines.append(f"license = {pkg.license or 'custom:unknown'}")
-    if not pkg.license:
-        notes.append("no license recorded; written as custom:unknown")
+    if pkg.license:
+        lines.append(f"license = {pkg.license}")
+    else:
+        notes.append("no license recorded; .PKGINFO has no license line")
     for d in first_choice(rel.get(Relation.REPLACES, []), "replaces", notes):
         lines.append(f"replaces = {format_dep(d, notes)}")
     needs = first_choice(rel.get(Relation.DEPENDS, []), "depend", notes)

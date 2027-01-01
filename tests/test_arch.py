@@ -479,3 +479,13 @@ def test_non_root_owner_is_noted(sample_package: Package, tmp_path: Path) -> Non
     files[i] = FileEntry(f.path, f.kind, f.mode, "games", "games", f.size)
     WRITER.write(sample_package, WriteOptions(out_dir=tmp_path))
     assert any("games" in n for n in sample_package.notes)
+
+
+def test_pipeline_arch_to_apk(tmp_path: Path) -> None:
+    from transpose import convert
+
+    src = FIXTURES / "hello-fixture-2.10-3-x86_64.pkg.tar.xz"
+    with convert.prepare(src, "alpine:3.21") as plan:
+        out = plan.write(tmp_path / "out")
+    assert out.name == "hello-fixture-2.10-r3.apk"
+    assert detect(out) is Format.APK

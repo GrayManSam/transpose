@@ -438,3 +438,19 @@ def test_control_only_is_refused(tmp_path: Path) -> None:
     src.write_bytes(gzip.compress(_cut_tar([(_member(".PKGINFO", info), info)], cut=True)))
     with pytest.raises(TransposeError, match="no data stream"):
         READER.read(src, tmp_path / "stage" / "root")
+
+
+def test_missing_license_is_not_invented(sample_package: Package, tmp_path: Path) -> None:
+    sample_package.license = ""
+    out = WRITER.write(sample_package, WriteOptions(out_dir=tmp_path))
+    assert not any(line.startswith("license") for line in _pkginfo_lines(out))
+    assert any("no license recorded" in n for n in sample_package.notes)
+
+
+def test_pipeline_apk_to_arch(tmp_path: Path) -> None:
+    from transpose import convert
+
+    with convert.prepare(FIXTURE, "arch") as plan:
+        out = plan.write(tmp_path / "out")
+    assert out.name == "hello-fixture-2.10_rc1-3-x86_64.pkg.tar.zst"
+    assert detect(out) is Format.ARCH
