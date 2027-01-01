@@ -50,7 +50,7 @@ from ..model import (
     TransposeError,
     UnsafePackageError,
 )
-from ._tar import FileSlice, bytes_member, open_tar_limited
+from ._tar import BoundedTarInfo, FileSlice, bytes_member, open_tar_limited
 from .arch import (
     build_date,
     first_choice,
@@ -198,7 +198,7 @@ def _read_stream(fh: IO[bytes], limit: int) -> tuple[bytes, int]:
 
 
 def _tar_names(blob: bytes) -> list[tarfile.TarInfo]:
-    with tarfile.open(fileobj=io.BytesIO(blob), mode="r:") as tar:
+    with tarfile.open(fileobj=io.BytesIO(blob), mode="r:", tarinfo=BoundedTarInfo) as tar:
         return tar.getmembers()
 
 
@@ -216,7 +216,7 @@ def _read_control(fh: IO[bytes]) -> _Control:
     if members and members[0].name.startswith(".SIGN."):
         ctl.signed = True
         blob, end = _read_stream(fh, _CONTROL_MAX)
-    with tarfile.open(fileobj=io.BytesIO(blob), mode="r:") as tar:
+    with tarfile.open(fileobj=io.BytesIO(blob), mode="r:", tarinfo=BoundedTarInfo) as tar:
         for m in tar.getmembers():
             name = safety.normalize_member(m.name)
             safety.refuse_special(name, _mode(m))

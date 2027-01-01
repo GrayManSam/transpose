@@ -70,7 +70,15 @@ from ..model import (
     TransposeError,
     UnsafePackageError,
 )
-from ._tar import CORRUPT, FileSlice, add_payload, bytes_member, open_tar_limited, stage_members
+from ._tar import (
+    CORRUPT,
+    TAR_STREAM_MAX,
+    FileSlice,
+    add_payload,
+    bytes_member,
+    open_tar_limited,
+    stage_members,
+)
 from .base import WriteOptions
 
 AR_MAGIC = b"!<arch>\n"
@@ -203,12 +211,14 @@ _TAR_ERRORS: tuple[type[BaseException], ...] = (*CORRUPT, OSError)
 
 
 @contextmanager
-def _member_tar(fh: BinaryIO, member: _ArMember) -> Iterator[tarfile.TarFile]:
+def _member_tar(
+    fh: BinaryIO, member: _ArMember, max_bytes: int = TAR_STREAM_MAX
+) -> Iterator[tarfile.TarFile]:
     stream: IO[bytes] = io.BufferedReader(FileSlice(fh, member.offset, member.size))
     if member.name.endswith(".lzma"):  # legacy lzma-alone: no magic for the sniffer to see
         stream = lzma.LZMAFile(stream, format=lzma.FORMAT_ALONE)  # noqa: SIM115 (closed below)
     try:
-        with open_tar_limited(stream) as tar:
+        with open_tar_limited(stream, max_bytes) as tar:
             yield tar
     except _TAR_ERRORS as e:
         raise TransposeError(f"{member.name}: not a readable tar archive ({e})") from e
@@ -435,7 +445,8 @@ def _read_control_members(
         found[name] = data
 
     budget = safety.ExtractBudget(max_total=CONTROL_MAX_BYTES, max_entries=1000)
-    with _member_tar(fh, member) as tar:
+    # the stream cap: the members' budget plus room for tar headers and padding
+    with _member_tar(fh, member, CONTROL_MAX_BYTES + 1024**2) as tar:
         stage_members(tar, staging, skip=lambda _p: True, budget=budget, on_skipped=grab)
     if "control" not in found:
         raise TransposeError("control.tar has no control file")

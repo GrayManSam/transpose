@@ -16,7 +16,7 @@ import weakref
 import zlib
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Protocol
+from typing import IO, TYPE_CHECKING, Protocol, Self, cast
 
 from .. import safety
 from ..model import FileEntry, FileKind, Package, TransposeError, UnsafePackageError
@@ -102,13 +102,58 @@ def _corrupt_errors() -> tuple[type[BaseException], ...]:
 CORRUPT: tuple[type[BaseException], ...] = _corrupt_errors()
 
 
-def open_tar_stream(fileobj: IO[bytes]) -> tarfile.TarFile:
-    """Open a tar that may be plain, gzip, bzip2, xz or zstd compressed."""
-    head = fileobj.read(4)
-    fileobj.seek(0)
-    if head == ZSTD_MAGIC:
-        return tarfile.open(fileobj=zstd_open(fileobj), mode="r|")
-    return tarfile.open(fileobj=fileobj, mode="r:*")
+# tarfile reads a whole GNU longname/longlink or PAX header body into memory
+# before any budget sees the member, so those are bounded here, per header.
+# Real ones hold a path (PATH_MAX 4096) and a few attributes.
+EXT_HEADER_MAX = 1024**2
+NAME_MAX = 4096
+_EXT_DEPTH_MAX = 8  # extended headers in a row before one member
+_EXT_TYPES = frozenset(
+    (
+        tarfile.GNUTYPE_LONGNAME,
+        tarfile.GNUTYPE_LONGLINK,
+        tarfile.XHDTYPE,
+        tarfile.XGLTYPE,
+        tarfile.SOLARIS_XHDTYPE,
+    )
+)
+_DEPTH: weakref.WeakKeyDictionary[tarfile.TarFile, int] = weakref.WeakKeyDictionary()
+
+
+# CPython documents TarInfo._proc_member as the hook for subclasses; typeshed
+# leaves it out, so it is taken from the class dict once, typed.
+_BASE_PROC = cast(
+    "Callable[[tarfile.TarInfo, tarfile.TarFile], tarfile.TarInfo]",
+    vars(tarfile.TarInfo)["_proc_member"],
+)
+
+
+class BoundedTarInfo(tarfile.TarInfo):
+    """A TarInfo that refuses oversized extended headers before reading them,
+    long chains of them, and names or link targets longer than NAME_MAX."""
+
+    def _proc_member(self, tarfile: tarfile.TarFile) -> tarfile.TarInfo:
+        if self.type not in _EXT_TYPES:
+            return _BASE_PROC(self, tarfile)
+        if self.size > EXT_HEADER_MAX:
+            raise UnsafePackageError(
+                f"tar extended header of {self.size} bytes (limit {EXT_HEADER_MAX}); refusing"
+            )
+        depth = _DEPTH.get(tarfile, 0)
+        if depth >= _EXT_DEPTH_MAX:
+            raise UnsafePackageError("too many tar extended headers in a row; refusing")
+        _DEPTH[tarfile] = depth + 1
+        try:
+            return _BASE_PROC(self, tarfile)
+        finally:
+            _DEPTH[tarfile] = depth
+
+    @classmethod
+    def fromtarfile(cls, tarfile: tarfile.TarFile) -> Self:
+        obj = super().fromtarfile(tarfile)
+        if len(obj.name) > NAME_MAX or len(obj.linkname) > NAME_MAX:
+            raise UnsafePackageError(f"tar member name longer than {NAME_MAX}; refusing")
+        return obj
 
 
 class ByteSource(Protocol):
@@ -213,13 +258,18 @@ class FileSlice(io.RawIOBase):
         return self._pos
 
 
-def open_tar_limited(
-    fileobj: IO[bytes], max_bytes: int = safety.DEFAULT_MAX_TOTAL + 64 * 1024**2
-) -> tarfile.TarFile:
+# decompressed-stream cap for a payload tar: the extraction budget plus room
+# for headers and padding
+TAR_STREAM_MAX = safety.DEFAULT_MAX_TOTAL + 64 * 1024**2
+
+
+def open_tar_limited(fileobj: IO[bytes], max_bytes: int = TAR_STREAM_MAX) -> tarfile.TarFile:
     """Open any-compression tar as a *stream* (members in order) with a hard
     cap on decompressed bytes. Prefer this for untrusted input."""
     reader = _LimitedReader(decompressed(fileobj), max_bytes)
-    tar = tarfile.open(fileobj=io.BufferedReader(reader), mode="r|")  # noqa: SIM115 (caller closes)
+    tar = tarfile.open(  # noqa: SIM115 (caller closes)
+        fileobj=io.BufferedReader(reader), mode="r|", tarinfo=BoundedTarInfo
+    )
     _LIMITED[tar] = reader
     return tar
 

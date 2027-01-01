@@ -13,9 +13,9 @@ from pathlib import Path
 import pytest
 
 from transpose.formats import WriteOptions, detect
+from transpose.formats import arch as arch_module
 from transpose.formats._tar import zstd_compress, zstd_open
 from transpose.formats.apk import READER as APK_READER
-from transpose.formats import arch as arch_module
 from transpose.formats.arch import (
     READER,
     WRITER,
