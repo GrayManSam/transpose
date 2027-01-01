@@ -174,6 +174,7 @@ content, not its name. Nothing is changed in this step."""
 
     def body(self) -> ComposeResult:
         cwd = self.wizard.start_dir
+        self.folder = cwd  # the one active folder: shown, completed in, typed paths resolve here
         yield Static("Which package do you want to convert?", classes="question")
         yield PathInput(cwd, placeholder="path to a package file (tab completes)", id="path")
         yield Static("", id="matches", markup=False)
@@ -213,7 +214,7 @@ content, not its name. Nothing is changed in this step."""
         if not event.value.strip():
             tree.focus()
             return
-        path = flow.resolve_input(event.value, Path(tree.path))
+        path = flow.resolve_input(event.value, self.folder)
         if path.is_dir():
             self._show_folder(path)
             tree.focus()
@@ -221,11 +222,13 @@ content, not its name. Nothing is changed in this step."""
         self.open(path)
 
     def _show_folder(self, path: Path) -> None:
-        tree = self.query_one("#tree", PackageTree)
-        tree.path = path
-        inp = self.query_one("#path", PathInput)
-        inp.cwd = path
-        inp.value = ""
+        self.query_one("#tree", PackageTree).path = path
+        self.query_one("#path", PathInput).value = ""
+        self._use_folder(path)
+
+    def _use_folder(self, path: Path) -> None:
+        self.folder = path
+        self.query_one("#path", PathInput).cwd = path
         self.query_one("#folder", Static).update(f"Folder: {path}")
 
     @on(DirectoryTree.FileSelected, "#tree")
@@ -235,7 +238,7 @@ content, not its name. Nothing is changed in this step."""
 
     @on(DirectoryTree.DirectorySelected, "#tree")
     def _folder(self, event: DirectoryTree.DirectorySelected) -> None:
-        self.query_one("#folder", Static).update(f"Folder: {event.path}")
+        self._use_folder(Path(event.path))
 
     def open(self, path: Path) -> None:
         if self.wizard.working:  # already reading a file

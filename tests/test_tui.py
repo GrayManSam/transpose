@@ -41,7 +41,7 @@ from transpose.tui.screens import (  # noqa: E402
     ReportScreen,
     TargetScreen,
 )
-from transpose.tui.widgets import ConfirmModal, HelpModal, PathInput  # noqa: E402
+from transpose.tui.widgets import ConfirmModal, HelpModal, PackageTree, PathInput  # noqa: E402
 
 SMALL = (80, 24)
 FEDORA = distros.get("fedora:43")
@@ -453,8 +453,8 @@ def test_browser_shows_packages_and_opens_by_keyboard(pkg_dir: Path, out_dir: Pa
     app = make_app(pkg_dir, out_dir)
 
     def labels() -> list[str]:
-        tree = app.screen.query_one("#tree")
-        return [str(n.label) for n in tree.root.children]  # type: ignore[attr-defined]
+        tree = app.screen.query_one("#tree", PackageTree)
+        return [str(n.label) for n in tree.root.children]
 
     async def body(pilot: Pilot[int]) -> None:
         assert "sub" in labels() and OUT_NAME in labels()
@@ -487,6 +487,27 @@ def test_typing_a_folder_shows_it_in_the_browser(
         await settle(pilot)
         assert f"Folder: {pkg_dir}" in text(app)
         assert app.screen.focused is app.screen.query_one("#tree")
+
+    drive(app, body)
+
+
+def test_a_folder_picked_in_the_browser_is_where_typed_names_resolve(
+    pkg_dir: Path, tmp_path: Path, out_dir: Path
+) -> None:
+    app = make_app(tmp_path, out_dir)
+
+    async def body(pilot: Pilot[int]) -> None:
+        await pilot.press("down")  # into the browser, on the root folder
+        await pilot.press("down", "enter")  # pick "in"
+        await settle(pilot)
+        assert f"Folder: {pkg_dir}" in text(app)
+        inp = app.screen.query_one("#path", PathInput)
+        inp.focus()
+        await pilot.press(*"hello-1", "tab")  # completes inside the picked folder
+        assert inp.value == OUT_NAME
+        await pilot.press("enter")  # and the name opens from there
+        await settle(pilot)
+        assert isinstance(app.screen, PackageScreen)
 
     drive(app, body)
 
