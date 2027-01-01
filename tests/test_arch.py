@@ -15,12 +15,14 @@ import pytest
 from transpose.formats import WriteOptions, detect
 from transpose.formats._tar import zstd_compress, zstd_open
 from transpose.formats.apk import READER as APK_READER
+from transpose.formats import arch as arch_module
 from transpose.formats.arch import (
     READER,
     WRITER,
     arch_name,
     arch_pkgrel,
     arch_pkgver,
+    gunzip_capped,
     install_script,
     mtree_quote,
     mtree_unquote,
@@ -462,6 +464,24 @@ def test_content_not_matching_mtree_is_refused(tmp_path: Path) -> None:
     src = _hostile(tmp_path, [_file(".MTREE", mtree), _file("usr/bin/x", b"y")])
     with pytest.raises(UnsafePackageError, match="MTREE"):
         READER.read(src, tmp_path / "stage" / "root")
+
+
+def test_mtree_gzip_bomb_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    bomb = gzip.compress(b"\n" * 1024**2)  # about 1 KiB that inflates to 1 MiB
+    monkeypatch.setattr(arch_module, "_MTREE_MAX", 64 * 1024)
+    src = _hostile(tmp_path, [_file(".MTREE", bomb), _file("usr/bin/x", b"y")])
+    with pytest.raises(UnsafePackageError, match="inflates beyond"):
+        READER.read(src, tmp_path / "stage" / "root")
+
+
+def test_gunzip_capped() -> None:
+    assert gunzip_capped(gzip.compress(b"abc"), 3, "x") == b"abc"
+    with pytest.raises(UnsafePackageError, match="inflates beyond"):
+        gunzip_capped(gzip.compress(b"abcd"), 3, "x")
+    with pytest.raises(UnsafePackageError, match="not valid gzip"):
+        gunzip_capped(b"not gzip", 100, "x")
+    with pytest.raises(UnsafePackageError, match="truncated"):
+        gunzip_capped(gzip.compress(b"abc" * 100)[:-9], 1000, "x")
 
 
 def test_unknown_top_level_dotfile_is_dropped_with_note(tmp_path: Path) -> None:

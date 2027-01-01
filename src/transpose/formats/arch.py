@@ -33,6 +33,7 @@ import stat
 import tarfile
 import tempfile
 import time
+import zlib
 from collections.abc import Iterator
 from pathlib import Path
 from typing import IO, Any, cast
@@ -580,12 +581,37 @@ def _apply_backup(pkg: Package, pkginfo: str, notes: list[str]) -> None:
         notes.append(f"backup entry {missing} is not a regular file in the package; ignored")
 
 
+# An .MTREE lists one short line per file; 64 MiB is far above any real one
+# and keeps a gzip bomb hidden in the (compressed, size-checked) member small.
+_MTREE_MAX = 64 * 1024**2
+
+
+def gunzip_capped(blob: bytes, limit: int, what: str) -> bytes:
+    """Inflate one gzip member, refusing output beyond ``limit`` bytes.
+
+    ``max_length`` bounds each step, so memory never exceeds ``limit`` plus one
+    16 KiB step, whatever the compression ratio.
+    """
+    d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    out = bytearray()
+    data = blob
+    try:
+        while not d.eof:
+            piece = d.decompress(data, 16 * 1024)
+            out += piece
+            if len(out) > limit:
+                raise UnsafePackageError(f"{what} inflates beyond {limit} bytes")
+            data = d.unconsumed_tail
+            if not piece and not data:
+                raise UnsafePackageError(f"{what} is not valid gzip: truncated")
+    except zlib.error as e:
+        raise UnsafePackageError(f"{what} is not valid gzip: {e}") from e
+    return bytes(out)
+
+
 def _verify_mtree(pkg: Package, blob: bytes, notes: list[str]) -> None:
     """Check sizes and sha256 digests against .MTREE, like ``pacman -Qkk``."""
-    try:
-        text = gzip.decompress(blob).decode("utf-8", "surrogateescape")
-    except (OSError, EOFError) as e:
-        raise UnsafePackageError(f".MTREE is not valid gzip: {e}") from e
+    text = gunzip_capped(blob, _MTREE_MAX, ".MTREE").decode("utf-8", "surrogateescape")
     tree = parse_mtree(text)
     assert pkg.payload_root is not None
     for f in pkg.files:
