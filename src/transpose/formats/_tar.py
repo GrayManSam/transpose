@@ -16,10 +16,13 @@ import weakref
 import zlib
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import IO, Protocol
+from typing import IO, TYPE_CHECKING, Protocol
 
 from .. import safety
 from ..model import FileEntry, FileKind, Package, TransposeError, UnsafePackageError
+
+if TYPE_CHECKING:
+    from _typeshed import WriteableBuffer
 
 # ── decompression ────────────────────────────────────────────────────────────
 
@@ -174,6 +177,40 @@ def decompressed(fileobj: IO[bytes]) -> ByteSource:
     if head.startswith(ZSTD_MAGIC):
         return zstd_open(fileobj)
     return fileobj
+
+
+class FileSlice(io.RawIOBase):
+    """A read-only, seekable window onto part of an open file (a deb ar member,
+    an apk data stream), so open_tar_limited can sniff and rewind within it."""
+
+    def __init__(self, fh: IO[bytes], start: int, size: int) -> None:
+        super().__init__()
+        self._fh, self._start, self._size, self._pos = fh, start, size, 0
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: WriteableBuffer, /) -> int:
+        view = memoryview(buffer).cast("B")
+        n = min(len(view), self._size - self._pos)
+        if n <= 0:
+            return 0
+        self._fh.seek(self._start + self._pos)
+        data = self._fh.read(n)
+        view[: len(data)] = data
+        self._pos += len(data)
+        return len(data)
+
+    def seek(self, offset: int, whence: int = os.SEEK_SET, /) -> int:
+        base = {os.SEEK_SET: 0, os.SEEK_CUR: self._pos, os.SEEK_END: self._size}[whence]
+        self._pos = max(0, base + offset)
+        return self._pos
+
+    def tell(self) -> int:
+        return self._pos
 
 
 def open_tar_limited(

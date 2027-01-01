@@ -50,7 +50,7 @@ from ..model import (
     TransposeError,
     UnsafePackageError,
 )
-from ._tar import ZSTD_MAGIC, add_payload, bytes_member, open_tar_stream, stage_members
+from ._tar import ZSTD_MAGIC, add_payload, bytes_member, open_tar_limited, stage_members
 from .base import WriteOptions
 
 # ── .PKGINFO / dependency strings (shared with apk, which uses the same syntax) ──
@@ -440,7 +440,7 @@ def _is_apk_pkginfo(fields: list[tuple[str, str]]) -> bool:
 def _peek_pkginfo(path: Path) -> list[tuple[str, str]] | None:
     """The .PKGINFO of a tar whose leading members are dot-files, else None."""
     skipped = 0
-    with path.open("rb") as fh, open_tar_stream(fh) as tar:
+    with path.open("rb") as fh, open_tar_limited(fh) as tar:
         for i, m in enumerate(tar):
             name = m.name.removeprefix("./")
             if name == ".PKGINFO" and m.isfile() and m.size <= _META_MAX:
@@ -488,7 +488,7 @@ class ArchReader:
             elif ipath not in _KNOWN_META:
                 notes.append(f"{ipath}: pacman does not install dot-files at the top; dropped")
 
-        with path.open("rb") as fh, open_tar_stream(fh) as tar:
+        with path.open("rb") as fh, open_tar_limited(fh) as tar:
             files = stage_payload(tar, staging, skip=is_meta, on_skipped=grab)
         if "/.PKGINFO" not in meta:
             raise TransposeError(f"{path.name}: no .PKGINFO; not an Arch package")

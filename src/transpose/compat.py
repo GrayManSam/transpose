@@ -23,8 +23,8 @@ from .deps import NEGATIVE, ElfFile, MappingResult, scan_payload
 from .deps.elf import version_key
 from .deps.tables import tables
 from .distros import Distro, canonical_arch
+from .formats._tar import open_staged
 from .model import FileKind, Package, Relation, TransposeError
-from .safety import staged_path
 
 _SHEBANG_MAX = 256
 _LIST_MAX = 12
@@ -243,10 +243,7 @@ def _interpreters(pkg: Package) -> dict[str, list[str]]:
             if entry.kind is not FileKind.FILE or not entry.mode & 0o111:
                 continue
             try:
-                path = staged_path(pkg.payload_root, entry.path)
-                if path.is_symlink() or not path.is_file():
-                    continue
-                with path.open("rb") as f:
+                with open_staged(pkg.payload_root, entry.path) as f:
                     head = f.read(_SHEBANG_MAX)
             except (OSError, TransposeError):
                 continue

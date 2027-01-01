@@ -55,7 +55,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, BinaryIO
+from typing import IO, BinaryIO
 
 from .. import safety
 from ..distros import arch_for, canonical_arch
@@ -70,11 +70,8 @@ from ..model import (
     TransposeError,
     UnsafePackageError,
 )
-from ._tar import add_payload, bytes_member, open_tar_stream, stage_members
+from ._tar import CORRUPT, FileSlice, add_payload, bytes_member, open_tar_limited, stage_members
 from .base import WriteOptions
-
-if TYPE_CHECKING:
-    from _typeshed import WriteableBuffer
 
 AR_MAGIC = b"!<arch>\n"
 _AR_HEADER = 60
@@ -202,47 +199,21 @@ def _ar_members(fh: BinaryIO, total: int) -> list[_ArMember]:
     return members
 
 
-class _Slice(io.RawIOBase):
-    """A read-only, seekable window onto one ar member of an open file."""
-
-    def __init__(self, fh: BinaryIO, start: int, size: int) -> None:
-        super().__init__()
-        self._fh, self._start, self._size, self._pos = fh, start, size, 0
-
-    def readable(self) -> bool:
-        return True
-
-    def seekable(self) -> bool:
-        return True
-
-    def readinto(self, buffer: WriteableBuffer, /) -> int:
-        view = memoryview(buffer).cast("B")
-        n = min(len(view), self._size - self._pos)
-        if n <= 0:
-            return 0
-        self._fh.seek(self._start + self._pos)
-        data = self._fh.read(n)
-        view[: len(data)] = data
-        self._pos += len(data)
-        return len(data)
-
-    def seek(self, offset: int, whence: int = os.SEEK_SET, /) -> int:
-        base = {os.SEEK_SET: 0, os.SEEK_CUR: self._pos, os.SEEK_END: self._size}[whence]
-        self._pos = max(0, base + offset)
-        return self._pos
-
-    def tell(self) -> int:
-        return self._pos
+_TAR_ERRORS: tuple[type[BaseException], ...] = (*CORRUPT, OSError)
 
 
 @contextmanager
 def _member_tar(fh: BinaryIO, member: _ArMember) -> Iterator[tarfile.TarFile]:
-    stream = io.BufferedReader(_Slice(fh, member.offset, member.size))
+    stream: IO[bytes] = io.BufferedReader(FileSlice(fh, member.offset, member.size))
+    if member.name.endswith(".lzma"):  # legacy lzma-alone: no magic for the sniffer to see
+        stream = lzma.LZMAFile(stream, format=lzma.FORMAT_ALONE)  # noqa: SIM115 (closed below)
     try:
-        with open_tar_stream(stream) as tar:
+        with open_tar_limited(stream) as tar:
             yield tar
-    except (tarfile.TarError, EOFError, lzma.LZMAError, OSError) as e:
+    except _TAR_ERRORS as e:
         raise TransposeError(f"{member.name}: not a readable tar archive ({e})") from e
+    finally:
+        stream.close()  # the slice only; the package file stays open for the caller
 
 
 @dataclass(frozen=True, slots=True)

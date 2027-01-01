@@ -50,7 +50,7 @@ from ..model import (
     TransposeError,
     UnsafePackageError,
 )
-from ._tar import bytes_member
+from ._tar import FileSlice, bytes_member, open_tar_limited
 from .arch import (
     build_date,
     first_choice,
@@ -273,10 +273,10 @@ class ApkReader:
             if ctl.signed:
                 notes.append("apk signature not verified and not carried over (output unsigned)")
             _check_datahash(fh, ctl.data_offset, fields, notes)
-            fh.seek(ctl.data_offset)
+            size = path.stat().st_size - ctl.data_offset
             with (
-                gzip.GzipFile(fileobj=fh, mode="rb") as gz,
-                tarfile.open(fileobj=gz, mode="r|") as tar,
+                io.BufferedReader(FileSlice(fh, ctl.data_offset, size)) as data,
+                open_tar_limited(data) as tar,
             ):
                 files = stage_payload(tar, staging)
                 _check_checksums(tar.getmembers(), staging)
