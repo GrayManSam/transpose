@@ -32,6 +32,7 @@ from transpose.formats.arch import READER as ARCH_READER
 from transpose.formats.arch import WRITER as ARCH_WRITER
 from transpose.model import (
     Dependency,
+    FileEntry,
     FileKind,
     Format,
     Package,
@@ -454,3 +455,48 @@ def test_pipeline_apk_to_arch(tmp_path: Path) -> None:
         out = plan.write(tmp_path / "out")
     assert out.name == "hello-fixture-2.10_rc1-3-x86_64.pkg.tar.zst"
     assert detect(out) is Format.ARCH
+
+
+def _link(name: str, target: str) -> tarfile.TarInfo:
+    ti = _member(name, kind=tarfile.SYMTYPE)
+    ti.linkname = target
+    return ti
+
+
+@pytest.mark.parametrize("with_sha1", [False, True])
+def test_file_then_symlink_at_same_path_is_refused(tmp_path: Path, with_sha1: bool) -> None:
+    secret = tmp_path / "host" / "secret"
+    secret.parent.mkdir()
+    secret.write_bytes(b"HOST-SECRET\n")
+    locked = tmp_path / "host" / "locked"
+    locked.write_bytes(b"x")
+    locked.chmod(0)
+    content = b"hello\n"
+    for i, target in enumerate([str(secret), str(locked), "/dev/zero"]):
+        ti = _member("usr/x", content)
+        if with_sha1:
+            digest = hashlib.sha1(content, usedforsecurity=False).hexdigest()
+            ti.pax_headers = {CHECKSUM_KEY: digest}
+        src = _make_apk(tmp_path, [(ti, content), (_link("usr/x", target), b"")])
+        with pytest.raises(UnsafePackageError, match="more than once"):
+            READER.read(src, tmp_path / f"stage{i}" / "root")
+
+
+def test_large_payload_is_streamed(tmp_path: Path) -> None:
+    """The writer spools the data tar and hashes in chunks; the output must still
+    carry a datahash and SHA1 that the reader accepts."""
+    root = tmp_path / "root"
+    (root / "usr").mkdir(parents=True)
+    blob = bytes(range(256)) * (3 * 1024**2 // 256 + 7)  # several read chunks, odd tail
+    (root / "usr" / "big").write_bytes(blob)
+    pkg = Package(name="big", version="1", release="0", arch="noarch", license="MIT")
+    pkg.files = [
+        FileEntry("/usr", FileKind.DIR, 0o755),
+        FileEntry("/usr/big", FileKind.FILE, 0o644, size=len(blob)),
+    ]
+    pkg.payload_root = root
+    out = WRITER.write(pkg, WriteOptions(out_dir=tmp_path / "out"))
+    back = READER.read(out, tmp_path / "stage" / "root")
+    assert (tmp_path / "stage" / "root" / "usr" / "big").read_bytes() == blob
+    assert f"size = {len(blob)}" in _pkginfo_lines(out)
+    assert [f.path for f in back.files] == ["/usr", "/usr/big"]

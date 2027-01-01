@@ -489,3 +489,72 @@ def test_pipeline_arch_to_apk(tmp_path: Path) -> None:
         out = plan.write(tmp_path / "out")
     assert out.name == "hello-fixture-2.10-r3.apk"
     assert detect(out) is Format.APK
+
+
+def _symlink(name: str, target: str) -> tuple[tarfile.TarInfo, None]:
+    ti = tarfile.TarInfo(name)
+    ti.type = tarfile.SYMTYPE
+    ti.linkname = target
+    return ti, None
+
+
+def _host_targets(tmp_path: Path) -> list[str]:
+    """A readable host file, an unreadable one and an endless device, all outside staging."""
+    secret = tmp_path / "host" / "secret"
+    secret.parent.mkdir()
+    secret.write_bytes(b"HOST-SECRET\n")
+    locked = tmp_path / "host" / "locked"
+    locked.write_bytes(b"x")
+    locked.chmod(0)
+    return [str(secret), str(locked), "/dev/zero"]
+
+
+@pytest.mark.parametrize("with_mtree", [False, True])
+def test_file_then_symlink_at_same_path_is_refused(tmp_path: Path, with_mtree: bool) -> None:
+    content = b"hello\n"
+    digest = hashlib.sha256(content).hexdigest()
+    mtree = gzip.compress(
+        f"#mtree\n./usr/x type=file size={len(content)} sha256digest={digest}\n".encode()
+    )
+    for i, target in enumerate(_host_targets(tmp_path)):
+        head = [_file(".MTREE", mtree)] if with_mtree else []
+        src = _hostile(tmp_path, [*head, _file("usr/x", content), _symlink("usr/x", target)])
+        with pytest.raises(UnsafePackageError, match="more than once"):
+            READER.read(src, tmp_path / f"stage{i}" / "root")
+
+
+def test_directory_listed_twice_is_kept_once(tmp_path: Path) -> None:
+    d = tarfile.TarInfo("usr/share")
+    d.type = tarfile.DIRTYPE
+    src = _hostile(tmp_path, [(d, None), (d, None), _file("usr/share/x", b"y")])
+    pkg = READER.read(src, tmp_path / "stage" / "root")
+    assert [f.path for f in pkg.files].count("/usr/share") == 1
+
+
+@pytest.mark.parametrize("target", ["secret", "/dev/zero"])
+def test_writers_refuse_symlink_planted_under_file_entry(tmp_path: Path, target: str) -> None:
+    from transpose.formats.apk import WRITER as APK_WRITER
+
+    secret = tmp_path / "secret"
+    secret.write_bytes(b"HOST-SECRET\n")
+    root = tmp_path / "root"
+    (root / "usr").mkdir(parents=True)
+    (root / "usr" / "x").symlink_to(secret if target == "secret" else target)
+    pkg = Package(name="evil", version="1", release="1", arch="noarch")
+    pkg.files = [FileEntry("/usr", FileKind.DIR, 0o755), FileEntry("/usr/x", FileKind.FILE, 0o644)]
+    pkg.payload_root = root
+    for writer in (WRITER, APK_WRITER):
+        with pytest.raises(UnsafePackageError, match="symlink"):
+            writer.write(pkg, WriteOptions(out_dir=tmp_path / "out"))
+    assert not list((tmp_path / "out").glob("*"))
+
+
+def test_sniff_stops_at_a_huge_leading_dot_member(tmp_path: Path) -> None:
+    big = b"\0" * (17 * 1024**2)  # over _META_MAX; zeros compress to almost nothing
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        for ti, data in (_file(".BIG", big), _file(".PKGINFO", _pkginfo())):
+            tar.addfile(ti, io.BytesIO(data))
+    src = tmp_path / "big-1-1-x86_64.pkg.tar.zst"
+    src.write_bytes(zstd_compress(raw.getvalue(), level=1))
+    assert READER.sniff(src, src.read_bytes()[:512]) is False

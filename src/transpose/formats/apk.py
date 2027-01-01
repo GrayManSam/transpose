@@ -28,9 +28,12 @@ import gzip
 import hashlib
 import io
 import re
+import shutil
 import stat
 import tarfile
+import tempfile
 import zlib
+from collections.abc import Buffer
 from pathlib import Path
 from typing import IO
 
@@ -47,15 +50,18 @@ from ..model import (
     TransposeError,
     UnsafePackageError,
 )
-from ._tar import bytes_member, stage_members
+from ._tar import bytes_member
 from .arch import (
     build_date,
     first_choice,
+    hash_file,
     one_line,
+    open_regular,
     parse_pkginfo,
     payload_members,
     shebang,
     split_full_version,
+    stage_payload,
 )
 from .base import WriteOptions
 
@@ -272,7 +278,7 @@ class ApkReader:
                 gzip.GzipFile(fileobj=fh, mode="rb") as gz,
                 tarfile.open(fileobj=gz, mode="r|") as tar,
             ):
-                files = stage_members(tar, staging)
+                files = stage_payload(tar, staging)
                 _check_checksums(tar.getmembers(), staging)
         pkg = _from_pkginfo(fields, notes)
         pkg.scripts = _scripts(ctl, fields, notes)
@@ -313,8 +319,8 @@ def _check_checksums(members: list[tarfile.TarInfo], root: Path) -> None:
         if m.issym():
             got = _sha1(m.linkname.encode("utf-8", "surrogateescape"))
         elif m.isfile():
-            dest = safety.staged_path(root, safety.normalize_member(m.name))
-            got = _sha1(dest.read_bytes())
+            # stage_payload refused repeated paths, so this member is the one on disk
+            got = hash_file(safety.staged_path(root, safety.normalize_member(m.name)), "sha1")
         else:
             continue
         if got != want.lower():
@@ -404,12 +410,39 @@ def _mark_config(files: list[FileEntry], notes: list[str]) -> list[FileEntry]:
 # ── writer ───────────────────────────────────────────────────────────────────
 
 
+_CHUNK = 1 << 20
+
+
 def _gzip(data: bytes) -> bytes:
     """``gzip -n -9`` as abuild runs it: no name, mtime 0."""
     buf = io.BytesIO()
     with gzip.GzipFile(fileobj=buf, mode="wb", compresslevel=9, mtime=0) as gz:
         gz.write(data)
     return buf.getvalue()
+
+
+def _gzip_stream(src: IO[bytes], dst: IO[bytes]) -> str:
+    """Gzip ``src`` into ``dst`` in chunks like ``_gzip``; return the sha256 of
+    the compressed bytes (the datahash)."""
+
+    class _Hashing(io.RawIOBase):
+        def __init__(self) -> None:
+            self.h = hashlib.sha256()
+
+        def writable(self) -> bool:
+            return True
+
+        def write(self, b: Buffer) -> int:
+            view = memoryview(b)
+            self.h.update(view)
+            dst.write(view)
+            return view.nbytes
+
+    sink = _Hashing()
+    with gzip.GzipFile(fileobj=sink, mode="wb", compresslevel=9, mtime=0) as gz:
+        for chunk in iter(lambda: src.read(_CHUNK), b""):
+            gz.write(chunk)
+    return sink.h.hexdigest()
 
 
 class ApkWriter:
@@ -429,21 +462,25 @@ class ApkWriter:
         if opts.compression not in ("auto", "gzip"):
             notes.append(f"apk v2 is always gzip; compression {opts.compression!r} ignored")
         when = build_date()
-        data_gz, size = _data_stream(pkg, when)
-        scripts = _control_scripts(pkg, opts, notes)
-        pkginfo = _pkginfo(pkg, self._version(pkg, notes), size, when, scripts, notes)
-        pkginfo += f"datahash = {hashlib.sha256(data_gz).hexdigest()}\n"
-        raw = io.BytesIO()
-        with tarfile.open(fileobj=raw, mode="w", format=tarfile.USTAR_FORMAT) as tar:
-            bytes_member(tar, ".PKGINFO", pkginfo.encode("utf-8"), 0o644, when)
-            for name, body in scripts.items():
-                bytes_member(tar, name, body.encode("utf-8", "surrogateescape"), 0o755, when)
-            end = raw.tell()  # before close() appends the end-of-archive blocks
-        control_gz = _gzip(raw.getvalue()[:end])  # abuild-tar --cut
         opts.out_dir.mkdir(parents=True, exist_ok=True)
         out = opts.out_dir / self.file_name(pkg, opts)
-        tmp = out.with_name(out.name + ".part")
-        tmp.write_bytes(control_gz + data_gz)
+        with tempfile.TemporaryFile() as data_gz:
+            datahash, size = _data_stream(pkg, when, data_gz)
+            scripts = _control_scripts(pkg, opts, notes)
+            pkginfo = _pkginfo(pkg, self._version(pkg, notes), size, when, scripts, notes)
+            pkginfo += f"datahash = {datahash}\n"
+            raw = io.BytesIO()
+            with tarfile.open(fileobj=raw, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+                bytes_member(tar, ".PKGINFO", pkginfo.encode("utf-8"), 0o644, when)
+                for name, body in scripts.items():
+                    bytes_member(tar, name, body.encode("utf-8", "surrogateescape"), 0o755, when)
+                end = raw.tell()  # before close() appends the end-of-archive blocks
+            control_gz = _gzip(raw.getvalue()[:end])  # abuild-tar --cut
+            tmp = out.with_name(out.name + ".part")
+            with tmp.open("wb") as fh:
+                fh.write(control_gz)
+                data_gz.seek(0)
+                shutil.copyfileobj(data_gz, fh, _CHUNK)
         tmp.replace(out)
         notes.append("apk is unsigned; install with: apk add --allow-untrusted " + out.name)
         for n in notes:
@@ -451,25 +488,30 @@ class ApkWriter:
         return out
 
 
-def _data_stream(pkg: Package, when: int) -> tuple[bytes, int]:
-    """data.tar.gz with abuild-tar's per-member SHA1 pax headers; and installed size."""
-    raw = io.BytesIO()
+def _data_stream(pkg: Package, when: int, out: IO[bytes]) -> tuple[str, int]:
+    """Write data.tar.gz with abuild-tar's per-member SHA1 pax headers to ``out``;
+    return its sha256 (datahash) and the installed size. The tar is spooled to a
+    temporary file and files are hashed in chunks, so memory stays flat however
+    large the payload is."""
     size = 0
-    with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as tar:
-        for m, src in payload_members(pkg, when):
-            if m.issym():
-                digest = _sha1(m.linkname.encode("utf-8", "surrogateescape"))
-                m.pax_headers = {CHECKSUM_KEY: digest}
-                tar.addfile(m)
-            elif src is not None:
-                data = src.read_bytes()
-                m.pax_headers = {CHECKSUM_KEY: _sha1(data)}
-                size += len(data)
-                tar.addfile(m, io.BytesIO(data))
-            else:
-                tar.addfile(m)
+    with tempfile.TemporaryFile() as spool:
+        with tarfile.open(fileobj=spool, mode="w", format=tarfile.PAX_FORMAT) as tar:
+            for m, src in payload_members(pkg, when):
+                if m.issym():
+                    digest = _sha1(m.linkname.encode("utf-8", "surrogateescape"))
+                    m.pax_headers = {CHECKSUM_KEY: digest}
+                    tar.addfile(m)
+                elif src is not None:
+                    m.pax_headers = {CHECKSUM_KEY: hash_file(src, "sha1")}
+                    size += m.size
+                    with open_regular(src) as fh:
+                        tar.addfile(m, fh)
+                else:
+                    tar.addfile(m)
+        spool.seek(0)
+        datahash = _gzip_stream(spool, out)
     # abuild never writes size 0: apk-tools misbehaves on it (abuild.in prepare_metafiles)
-    return _gzip(raw.getvalue()), max(size, 1)
+    return datahash, max(size, 1)
 
 
 def _control_scripts(pkg: Package, opts: WriteOptions, notes: list[str]) -> dict[str, str]:

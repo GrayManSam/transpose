@@ -21,6 +21,7 @@ Nothing from a package is executed: ``.INSTALL`` is parsed as text only.
 from __future__ import annotations
 
 import dataclasses
+import errno
 import gzip
 import hashlib
 import io
@@ -28,17 +29,19 @@ import lzma
 import os
 import posixpath
 import re
+import stat
 import tarfile
 import tempfile
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from typing import IO, cast
+from typing import IO, Any, cast
 
 from .. import __version__, safety
 from ..distros import arch_for, canonical_arch
 from ..model import (
     Dependency,
+    FileEntry,
     FileKind,
     Format,
     Package,
@@ -356,6 +359,72 @@ def install_script(s: Scriptlets, source: Format | None, notes: list[str]) -> st
     return "\n".join(lines)
 
 
+# ── staged payload (shared with apk) ─────────────────────────────────────────
+
+_CHUNK = 1 << 20
+
+
+def unique_paths(files: list[FileEntry]) -> list[FileEntry]:
+    """Refuse a manifest that names a non-directory path twice.
+
+    tar extraction lets the last member win, so ``usr/x`` as a file followed by
+    ``usr/x`` as a symlink leaves a symlink on disk while the manifest still
+    lists the file; reading it back would follow the link out of staging. No
+    package built by makepkg or abuild repeats a path. A directory listed twice
+    is harmless and kept once (the last entry, as extraction does).
+    """
+    last: dict[str, FileEntry] = {}
+    for f in files:
+        prev = last.get(f.path)
+        if prev is not None and not (prev.kind is FileKind.DIR and f.kind is FileKind.DIR):
+            raise UnsafePackageError(f"{f.path}: path appears more than once in the payload")
+        last[f.path] = f
+    return list(last.values())
+
+
+def open_regular(path: Path) -> IO[bytes]:
+    """Open a staged file for reading without following a symlink at ``path``.
+
+    Refuses anything but a regular file (symlink, FIFO, device), so a staged
+    path can never be a door to a host file. ``O_NONBLOCK`` keeps a FIFO from
+    blocking the open before the type check runs.
+    """
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise UnsafePackageError(f"{path.name}: staged file is a symlink") from e
+        raise TransposeError(f"cannot read staged file {path.name}: {e.strerror}") from e
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise UnsafePackageError(f"{path.name}: staged file is not a regular file")
+        os.set_blocking(fd, True)
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def hash_file(path: Path, algo: str) -> str:
+    """Hex digest of a staged regular file, read in chunks (never whole)."""
+    h = hashlib.new(algo, usedforsecurity=algo != "sha1")
+    with open_regular(path) as fh:
+        for chunk in iter(lambda: fh.read(_CHUNK), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def stage_payload(tar: tarfile.TarFile, staging: Path, **kw: Any) -> list[FileEntry]:
+    """``stage_members`` plus the duplicate-path guard; OS errors while staging
+    (a file where a directory was, and the reverse) become TransposeErrors."""
+    try:
+        files = stage_members(tar, staging, **kw)
+    except OSError as e:
+        raise TransposeError(f"cannot stage payload: {e}") from e
+    return unique_paths(files)
+
+
 # ── reader ───────────────────────────────────────────────────────────────────
 
 _META_MAX = 16 * 1024**2
@@ -371,13 +440,17 @@ def _is_apk_pkginfo(fields: list[tuple[str, str]]) -> bool:
 
 def _peek_pkginfo(path: Path) -> list[tuple[str, str]] | None:
     """The .PKGINFO of a tar whose leading members are dot-files, else None."""
+    skipped = 0
     with path.open("rb") as fh, open_tar_stream(fh) as tar:
         for i, m in enumerate(tar):
             name = m.name.removeprefix("./")
             if name == ".PKGINFO" and m.isfile() and m.size <= _META_MAX:
                 data = tar.extractfile(m)
                 return parse_pkginfo(data.read().decode("utf-8", "replace")) if data else None
-            if not name.startswith(".") or i > 8:
+            skipped += m.size
+            # a streamed tar decompresses a member to skip it: cap the bytes, not
+            # only the member count, so sniffing never reads a whole payload
+            if not name.startswith(".") or i > 8 or skipped > _META_MAX:
                 return None
     return None
 
@@ -417,7 +490,7 @@ class ArchReader:
                 notes.append(f"{ipath}: pacman does not install dot-files at the top; dropped")
 
         with path.open("rb") as fh, open_tar_stream(fh) as tar:
-            files = stage_members(tar, staging, skip=is_meta, on_skipped=grab)
+            files = stage_payload(tar, staging, skip=is_meta, on_skipped=grab)
         if "/.PKGINFO" not in meta:
             raise TransposeError(f"{path.name}: no .PKGINFO; not an Arch package")
         pkg = _from_pkginfo(parse_pkginfo(meta["/.PKGINFO"].decode("utf-8", "replace")), notes)
@@ -519,17 +592,9 @@ def _verify_mtree(pkg: Package, blob: bytes, notes: list[str]) -> None:
             notes.append(f"{f.path} is not listed in .MTREE")
             continue
         if f.kind is FileKind.FILE and "sha256digest" in kw:
-            digest = _sha256(safety.staged_path(pkg.payload_root, f.path))
+            digest = hash_file(safety.staged_path(pkg.payload_root, f.path), "sha256")
             if digest != kw["sha256digest"]:
                 raise UnsafePackageError(f"{f.path}: content does not match .MTREE sha256")
-
-
-def _sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 # ── writer ───────────────────────────────────────────────────────────────────
@@ -581,11 +646,18 @@ def payload_members(pkg: Package, mtime: int) -> Iterator[tuple[tarfile.TarInfo,
     ``./``), yielded as (member, staged file or None). Lets a writer add
     format-specific headers (apk checksums) or an index (.MTREE) that matches
     exactly what goes into the archive."""
+    if pkg.payload_root is None:
+        raise TransposeError("package has no staged payload")
+    unique_paths(pkg.files)
+    for f in pkg.files:
+        # add_payload opens staged files by path; make sure none is a symlink or
+        # special file planted under a FILE entry before it gets the chance.
+        if f.kind in (FileKind.FILE, FileKind.HARDLINK):
+            open_regular(safety.staged_path(pkg.payload_root, f.path)).close()
     with tempfile.TemporaryFile() as spool:
         with tarfile.open(fileobj=spool, mode="w", format=tarfile.PAX_FORMAT) as tar:
             add_payload(tar, pkg, prefix="", mtime=mtime)
         spool.seek(0)
-        assert pkg.payload_root is not None
         with tarfile.open(fileobj=spool, mode="r:") as tar:
             for m in tar.getmembers():
                 src = safety.staged_path(pkg.payload_root, "/" + m.name) if m.isfile() else None
@@ -643,7 +715,7 @@ class ArchWriter:
                         if src is None:
                             tar.addfile(m)
                         else:
-                            with src.open("rb") as fh:
+                            with open_regular(src) as fh:
                                 tar.addfile(m, fh)
             finally:
                 stream.close()
@@ -734,7 +806,7 @@ def _mtree(
         elif m.issym():
             lines.append(f"{common} type=link link={mtree_quote(m.linkname)}")
         elif src is not None:
-            lines.append(f"{common} size={m.size} sha256digest={_sha256(src)}")
+            lines.append(f"{common} size={m.size} sha256digest={hash_file(src, 'sha256')}")
     buf = io.BytesIO()
     with gzip.GzipFile(fileobj=buf, mode="wb", compresslevel=9, mtime=0) as gz:
         gz.write(("\n".join(lines) + "\n").encode("utf-8", "surrogateescape"))
