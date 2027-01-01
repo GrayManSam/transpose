@@ -12,5 +12,9 @@
   "libc": {
     "musl": {"interp_contains": ["ld-musl-"], "needed_prefix": ["libc.musl-"]},
     "glibc": {"interp_contains": ["ld-linux", "ld64.so"], "needed_prefix": ["libc.so.6"]}
+  },
+  "device_dirs": {
+    "_source": "Directories whose ELF files are firmware images for devices, loaded by the kernel into the device and never run by the host CPU (Linux kernel docs, 'Firmware search paths': /lib/firmware/updates/UTS_RELEASE, /lib/firmware/updates, /lib/firmware/UTS_RELEASE, /lib/firmware; usr-merged systems install them under /usr/lib/firmware). linux-firmware ships ELF images for DSPs and other foreign CPUs there.",
+    "dirs": ["/lib/firmware", "/usr/lib/firmware"]
   }
 }

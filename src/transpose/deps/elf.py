@@ -32,6 +32,7 @@ MAGIC = b"\x7fELF"
 
 # Constants from the System V gABI; they are the file format, not facts about distros.
 _PT_LOAD, _PT_DYNAMIC, _PT_INTERP = 1, 2, 3
+ET_EXEC, ET_DYN = 2, 3  # the only types the dynamic loader runs (ET_REL: .o, .ko)
 _DT_NULL, _DT_NEEDED, _DT_STRTAB, _DT_STRSZ, _DT_SONAME = 0, 1, 5, 10, 14
 _DT_VERNEED, _DT_VERNEEDNUM = 0x6FFFFFFE, 0x6FFFFFFF
 _PN_XNUM = 0xFFFF
@@ -62,6 +63,11 @@ class ElfInfo:
         return bool(self.interp or self.needed)
 
     @property
+    def loadable(self) -> bool:
+        """An executable or shared object: code the host's loader runs."""
+        return self.elf_type in (ET_EXEC, ET_DYN)
+
+    @property
     def libc(self) -> str:
         """``"musl"``, ``"glibc"`` or ``""`` (static, or no libc evidence)."""
         markers = _data()["libc"]
@@ -79,6 +85,12 @@ def _data() -> dict[str, Any]:
     text = resources.files("transpose.deps").joinpath("data/elf.json").read_text("utf-8")
     loaded: dict[str, Any] = json.loads(text)
     return loaded
+
+
+def device_dir(path: str) -> bool:
+    """True when ``path`` lies in a firmware directory: ELF there is for a device, not the CPU."""
+    dirs: list[str] = _data()["device_dirs"]["dirs"]
+    return any(path.startswith(d.rstrip("/") + "/") for d in dirs)
 
 
 def machine_arch(machine: int, bits: int, little_endian: bool) -> str:

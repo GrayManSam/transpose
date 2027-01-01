@@ -23,6 +23,7 @@ def build_elf(
     soname: str = "",
     verneed: dict[str, tuple[str, ...]] | None = None,
     dynamic: bool = True,
+    elf_type: int = 3,  # ET_DYN
 ) -> bytes:
     e = "<" if little else ">"
     w = "I" if bits == 32 else "Q"
@@ -72,8 +73,9 @@ def build_elf(
     total = dyn_off + (len(dyn) if dynamic else 0)
 
     ident = b"\x7fELF" + bytes([1 if bits == 32 else 2, 1 if little else 2, 1]) + bytes(9)
+    t = elf_type
     ehdr = ident + struct.pack(
-        f"{e}HHI{w}{w}{w}IHHHHHH", 3, machine, 1, 0, ehsize, 0, 0, ehsize, phent, phnum, 0, 0, 0
+        f"{e}HHI{w}{w}{w}IHHHHHH", t, machine, 1, 0, ehsize, 0, 0, ehsize, phent, phnum, 0, 0, 0
     )
 
     def ph(p_type: int, offset: int, size: int) -> bytes:
