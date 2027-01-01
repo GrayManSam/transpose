@@ -60,8 +60,16 @@ class PathInput(Input):
 
     BINDINGS = [Binding("tab", "complete", "Complete")]
 
-    def __init__(self, cwd: Path, **kwargs: object) -> None:
-        super().__init__(**kwargs)  # type: ignore[arg-type]
+    def __init__(
+        self,
+        cwd: Path,
+        *,
+        value: str | None = None,
+        placeholder: str = "",
+        id: str | None = None,  # noqa: A002 (Textual's own keyword)
+        classes: str | None = None,
+    ) -> None:
+        super().__init__(value, placeholder, id=id, classes=classes)
         self.cwd = cwd
         self.matches: tuple[str, ...] = ()
 
@@ -92,8 +100,14 @@ class PackageTree(DirectoryTree):
         Binding("a", "toggle_all", "All files"),
     ]
 
-    def __init__(self, path: Path, **kwargs: object) -> None:
-        super().__init__(path, **kwargs)  # type: ignore[arg-type]
+    def __init__(
+        self,
+        path: Path,
+        *,
+        id: str | None = None,  # noqa: A002 (Textual's own keyword)
+        classes: str | None = None,
+    ) -> None:
+        super().__init__(path, id=id, classes=classes)
         self.show_all = False
 
     def filter_paths(self, paths: Iterable[Path]) -> Iterable[Path]:

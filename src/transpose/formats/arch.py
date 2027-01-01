@@ -34,9 +34,9 @@ import tarfile
 import tempfile
 import time
 import zlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import IO, Any, cast
+from typing import IO, cast
 
 from .. import __version__, safety
 from ..distros import arch_for, canonical_arch
@@ -51,7 +51,14 @@ from ..model import (
     TransposeError,
     UnsafePackageError,
 )
-from ._tar import ZSTD_MAGIC, add_payload, bytes_member, open_tar_limited, stage_members
+from ._tar import (
+    ZSTD_MAGIC,
+    MemberFilter,
+    add_payload,
+    bytes_member,
+    open_tar_limited,
+    stage_members,
+)
 from .base import WriteOptions
 from .deb import dpkg_phases
 
@@ -418,11 +425,17 @@ def hash_file(path: Path, algo: str) -> str:
     return h.hexdigest()
 
 
-def stage_payload(tar: tarfile.TarFile, staging: Path, **kw: Any) -> list[FileEntry]:
+def stage_payload(
+    tar: tarfile.TarFile,
+    staging: Path,
+    *,
+    skip: MemberFilter = lambda _p: False,
+    on_skipped: Callable[[str, tarfile.TarInfo, bytes | None], None] | None = None,
+) -> list[FileEntry]:
     """``stage_members`` plus the duplicate-path guard; OS errors while staging
     (a file where a directory was, and the reverse) become TransposeErrors."""
     try:
-        files = stage_members(tar, staging, **kw)
+        files = stage_members(tar, staging, skip=skip, on_skipped=on_skipped)
     except OSError as e:
         raise TransposeError(f"cannot stage payload: {e}") from e
     return unique_paths(files)
