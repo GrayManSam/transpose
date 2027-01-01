@@ -29,7 +29,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
 from ..distros import Distro
-from ..model import Dependency, FileKind, Package, Relation, TransposeError
+from ..model import Dependency, FileKind, Format, Package, Relation, TransposeError
 from ..safety import staged_path
 from .elf import ElfError, ElfInfo, is_elf, read_elf
 from .tables import name_index, tables
@@ -153,7 +153,9 @@ class _Mapper:
         self.same_format = pkg.source_format is target.format
         self.leaving = pkg.source_format is not None and not self.same_format
         self.overrides = overrides
-        self.index = name_index(pkg.source_format)
+        # A tarball (or unknown source) has no naming of its own: search every column.
+        plain = pkg.source_format in (None, Format.TARBALL)
+        self.index = name_index(None if plain else pkg.source_format)
 
     def carry(self, dep: Dependency, name: str, same_project: bool) -> tuple[Dependency, str]:
         if not dep.op:

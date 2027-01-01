@@ -265,3 +265,9 @@ def test_soname_evidence_on_musl_target(tmp_path: Path) -> None:
     rows = map_relations(pkg, distros.get("alpine:3.21"))
     libc = next(r for r in rows if r.source.name == "libc.so.6")
     assert libc.how == "missing" and "Alpine" in libc.note
+
+
+def test_tarball_source_searches_every_family() -> None:
+    _pkg, rows = _map(Format.TARBALL, [D("libc6", ">=", "2.34"), D("openssl-libs")], "arch:rolling")
+    assert rows["libc6 >= 2.34"].target == D("glibc", ">=", "2.34")
+    assert rows["openssl-libs"].how == "table"
