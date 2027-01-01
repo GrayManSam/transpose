@@ -49,6 +49,9 @@ _ARCH_SONAME_VERSION = re.compile(r"^(\d[\w.]*)-(?:32|64)$")
 _PLAIN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+._-]*$")
 _OVERRIDE = re.compile(r"^\s*([^\s<>=]+)\s*(?:(<=|>=|=|<|>)\s*(\S+))?\s*$")
 _UPSTREAM = re.compile(r"^\d+(?:\.\d+)*")
+# rpm's sysusers dependency generator names system accounts user(NAME) and
+# group(NAME) (rpm fileattrs/sysusers.attr); only rpm resolves them.
+SYSUSER = re.compile(r"^(user|group)\(([^()\s]+)\)$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +67,8 @@ class MappingResult:
     # "unmapped" the tables know it but the target packages no provider, or a
     #            format-specific name with no equivalent; kept where still valid
     # "missing"  the payload needs a library no target package is known to provide
+    # "sysuser"  an rpm user(NAME)/group(NAME): the account the package expects,
+    #            which no other package manager creates from a dependency
     how: str
     note: str = ""
 
@@ -263,6 +268,8 @@ class _Mapper:
             return [self.overrides.rename[name]], "user", "--map"
         if name.startswith(self.t.drop_prefixes):
             return [], "dropped", "rpm-internal dependency"
+        if self.target.format is not Format.RPM and (m := SYSUSER.match(name)):
+            return [], "sysuser", f"system {m[1]} {m[2]}"
         machinery = (
             self.t.drop_when_leaving.get(self.source.value, frozenset()) if self.source else ()
         )

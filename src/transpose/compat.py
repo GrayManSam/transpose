@@ -19,7 +19,7 @@ from functools import cache
 from importlib import resources
 from typing import Any
 
-from .deps import NEGATIVE, ElfFile, MappingResult, scan_payload
+from .deps import NEGATIVE, SYSUSER, ElfFile, MappingResult, scan_payload
 from .deps.elf import version_key
 from .deps.tables import tables
 from .distros import Distro, canonical_arch
@@ -91,6 +91,7 @@ def assess(pkg: Package, target: Distro, mapping: list[MappingResult]) -> Report
     _check_arch(report, pkg, elves, problems)
     _check_libc(report, target, [e for e in elves if e.runs])
     _check_mapping(report, mapping, foreign=pkg.source_format is not target.format)
+    _check_sysusers(report, pkg, mapping)
     _check_interpreters(report, pkg, target)
     _check_scripts(report, pkg, target)
     for note in pkg.notes:
@@ -222,6 +223,25 @@ def _check_mapping(report: Report, mapping: list[MappingResult], *, foreign: boo
         report.add(Verdict.GREEN, "Dependencies not needed on the target removed", _short(dropped))
     if added := names("soname"):
         report.add(Verdict.GREEN, "Dependencies added from the binaries' needs", _short(added))
+
+
+def _check_sysusers(report: Report, pkg: Package, mapping: list[MappingResult]) -> None:
+    """rpm creates system accounts from user(NAME)/group(NAME); the target will not."""
+    accounts: dict[str, None] = {}
+    for m in mapping:
+        if m.how == "sysuser" and (hit := SYSUSER.match(m.source.name)):
+            accounts.setdefault(f"{hit[1]} {hit[2]}", None)
+    if not accounts:
+        return
+    dirs = tuple(str(d) for d in _data()["sysusers_dirs"]["paths"])
+    shipped = [f.path for f in pkg.files if f.path.startswith(dirs)]
+    where = f"Defined in {_short(shipped)}." if shipped else "No sysusers.d file is shipped."
+    report.add(
+        Verdict.YELLOW,
+        f"Needs system {_short(list(accounts))}; the target will not create it",
+        where,
+        str(_data()["sysusers_fix"]),
+    )
 
 
 def _interpreter(line: str) -> str:

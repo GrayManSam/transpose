@@ -225,3 +225,34 @@ def test_verdict_is_the_worst_finding() -> None:
     r.add(Verdict.RED, "r")
     r.add(Verdict.GREEN, "g")
     assert r.verdict is Verdict.RED
+
+
+def test_rpm_system_user_is_one_yellow_finding(tmp_path: Path) -> None:
+    # chrony-4.8-3.fc43: sysusers provides (base64 of the sysusers line) and requires
+    blob = "dSBjaHJvbnkgLSAiY2hyb255IHN5c3RlbSB1c2VyIiAvdmFyL2xpYi9jaHJvbnkgLQAA"
+    pkg = _pkg(
+        tmp_path,
+        {"/usr/lib/sysusers.d/chrony.conf": b'u chrony - "chrony system user" /var/lib/chrony\n'},
+        deps=[Dependency("user(chrony)"), Dependency("group(chrony)")],
+    )
+    pkg.relations[Relation.PROVIDES] = [
+        Dependency("user(chrony)", "=", blob),
+        Dependency("group(chrony)", "=", blob),
+    ]
+    report = _assess(pkg, "debian:13")
+    found = [f for f in report.findings if "system" in f.title and "chrony" in f.title]
+    assert len(found) == 1
+    assert found[0].verdict is Verdict.YELLOW
+    assert found[0].title == "Needs system user chrony, group chrony; the target will not create it"
+    assert "/usr/lib/sysusers.d/chrony.conf" in found[0].detail
+    assert not any("chrony" in t for t in _titles(report, Verdict.GREEN))
+    assert not any("no equivalent" in t for t in _titles(report, Verdict.YELLOW))
+    assert Relation.PROVIDES not in pkg.relations
+    assert not pkg.relations.get(Relation.DEPENDS)
+
+
+def test_rpm_system_user_kept_for_rpm_targets(tmp_path: Path) -> None:
+    pkg = _pkg(tmp_path, {"/usr/bin/x": b"#!/bin/sh\n"}, deps=[Dependency("user(chrony)")])
+    report = _assess(pkg, "fedora:43")
+    assert not any("system user" in f.title for f in report.findings)
+    assert Dependency("user(chrony)") in pkg.relations[Relation.DEPENDS]

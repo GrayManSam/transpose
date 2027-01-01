@@ -19,5 +19,10 @@
     "names": ["python3", "perl", "bash", "ruby", "node", "lua", "php"]
   },
   "musl_alternatives": "On Alpine (musl) a glibc program does not start. Options: 'apk add gcompat' runs some simple glibc programs; otherwise use the app's Flatpak, a distrobox/container with a glibc distro, or an Alpine build of the software.",
-  "glibc_too_old": "Repackaging cannot change the glibc a binary was built against. Use a newer target release, an older build of the software, a Flatpak/AppImage, or rebuild from source."
+  "glibc_too_old": "Repackaging cannot change the glibc a binary was built against. Use a newer target release, an older build of the software, a Flatpak/AppImage, or rebuild from source.",
+  "sysusers_fix": "Create the account before installing: on a systemd target run sudo systemd-sysusers with the shipped sysusers.d file (systemd-sysusers(8)); otherwise create it with useradd/groupadd or adduser/addgroup using the name and home directory in that file.",
+  "sysusers_dirs": {
+    "_source": "sysusers.d(5): packages install their files in /usr/lib/sysusers.d; /etc/sysusers.d and /run/sysusers.d are for the administrator and runtime.",
+    "paths": ["/usr/lib/sysusers.d/", "/lib/sysusers.d/"]
+  }
 }
