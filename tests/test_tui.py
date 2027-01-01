@@ -225,7 +225,8 @@ def test_report_against_a_distro_shows_verdict_findings_and_mapping(
         await to_report(pilot, pkg_file, "ubuntu:24.04")
         shown = text(app)
         assert "YELLOW  installs; some things need a human look" in shown
-        assert "Package has maintainer scripts" in shown
+        assert "dependencies kept under their original names" in shown
+        assert "Maintainer scripts call no source-distro tools" in shown
         assert "Fix:" in shown
         table = app.screen.query_one("#mapping", DataTable)
         assert table.row_count == len(app.state.plan.mapping) > 0  # type: ignore[union-attr]
