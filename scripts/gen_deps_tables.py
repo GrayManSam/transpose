@@ -8,7 +8,9 @@ WANTED.txt lists sonames (``libz.so.1``) and commands (``cmd:python3``, found in
 any of /bin, /sbin, /usr/bin, /usr/sbin), one per line, ``#`` comments allowed.
 Nothing is guessed: a name appears in the output only if the index says that
 package ships that soname or command. Sonames packaged in fewer than
-MIN_FAMILIES families are left out (they are app-private, not shared).
+MIN_FAMILIES families are left out (they are app-private, not shared), except
+those written with a leading ``+``: system libraries whose older ABI is packaged
+only by older releases (OpenSSL 1.1), kept when MIN_FAMILIES_OLD families ship them.
 
 The indexes are untrusted data; they are only parsed (gzip/zstd, tar, XML,
 text), never executed.
@@ -111,6 +113,7 @@ FAMILY_OF = {
 }
 MAX_ALTERNATIVES = 3
 MIN_FAMILIES = 3
+MIN_FAMILIES_OLD = 2
 BIN_DIRS = ("usr/bin", "bin", "usr/sbin", "sbin")
 
 Found = dict[str, set[str]]  # wanted key -> packages shipping it
@@ -285,6 +288,7 @@ def _choice(item: str, key: str, pkgs: set[str]) -> list[str]:
 
 
 def _wanted(path: Path) -> Iterator[str]:
+    """Wanted items; a leading ``+`` stays on the item (see the module docstring)."""
     for line in path.read_text("utf-8").splitlines():
         item = line.split("#", 1)[0].strip()
         if item:
@@ -292,7 +296,9 @@ def _wanted(path: Path) -> Iterator[str]:
 
 
 def main(cache: Path, wanted_file: Path) -> None:
-    wanted = list(dict.fromkeys(_wanted(wanted_file)))
+    raw = list(dict.fromkeys(_wanted(wanted_file)))
+    old_abi = {w[1:] for w in raw if w.startswith("+")}
+    wanted = list(dict.fromkeys(w.removeprefix("+") for w in raw))
     cmds = {w for w in wanted if w.startswith("cmd:")}
     sonames = set(wanted) - cmds
     columns: dict[str, Found] = {}
@@ -307,7 +313,10 @@ def main(cache: Path, wanted_file: Path) -> None:
     def families(item: str) -> int:
         return len({FAMILY_OF[k.split(":")[0]] for k, col in columns.items() if item in col})
 
-    shared = [s for s in wanted if s in sonames and families(s) >= MIN_FAMILIES]
+    def enough(s: str) -> bool:
+        return families(s) >= (MIN_FAMILIES_OLD if s in old_abi else MIN_FAMILIES)
+
+    shared = [s for s in wanted if s in sonames and enough(s)]
     print(f"kept {len(shared)} of {len(sonames)} sonames", file=sys.stderr)
 
     def row(item: str) -> dict[str, list[str]]:
@@ -332,7 +341,8 @@ def main(cache: Path, wanted_file: Path) -> None:
             " 'Provides: SONAME()(64bit)', Arch /usr/lib/SONAME in the .files db, Alpine"
             " 'p: so:SONAME') or the command in a bin dir (rpm/Arch/Debian file lists, Alpine"
             " 'p: cmd:NAME'). Sonames are ranked by how many ELF files need them on a Fedora 43"
-            " host, plus common ones it lacks, and kept when packaged in 3+ families."
+            " host, plus common ones it lacks, and kept when packaged in 3+ families (2+ for"
+            " system libraries whose older ABI only older releases package, e.g. OpenSSL 1.1)."
             " Values are lists: first is preferred, the rest are alternatives; [] means not"
             " packaged on that release. Family keys hold the reference release in 'reference';"
             " release keys hold only differences from it."

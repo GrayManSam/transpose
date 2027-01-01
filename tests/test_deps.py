@@ -89,6 +89,17 @@ def test_release_keyed_names_t64_transition() -> None:
     assert t.candidates(row, distros.get("debian:11")) == []  # bullseye has OpenSSL 1.1
 
 
+def test_openssl_1_1_keyed_by_release() -> None:
+    _pkg, rows = _map(Format.RPM, [D("libssl.so.1.1()(64bit)")], "debian:11")
+    assert rows["libssl.so.1.1()(64bit)"].target == D("libssl1.1")
+    _pkg, rows = _map(Format.RPM, [D("libssl.so.1.1()(64bit)")], "debian:12")
+    assert rows["libssl.so.1.1()(64bit)"].how == "unmapped"  # bookworm has only OpenSSL 3
+    pkg, _rows = _map(Format.RPM, [D("openssl-libs", ">=", "1:1.1.1k")], "debian:11")
+    assert pkg.relations[Relation.DEPENDS] == [D("libssl1.1", ">=", "1.1.1")]
+    pkg, _rows = _map(Format.DEB, [D("libssl1.1")], "rhel:9")
+    assert pkg.relations[Relation.DEPENDS] == [D("compat-openssl11")]
+
+
 @pytest.mark.parametrize(
     "dep,key",
     [

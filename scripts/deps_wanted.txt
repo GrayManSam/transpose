@@ -1,5 +1,6 @@
 # Sonames: ranked by DT_NEEDED count over 13239 ELF files on a Fedora 43 host (2027-01-01),
-# then common ones that host ranking misses.
+# then common ones that host ranking misses. A leading + keeps a soname packaged in only
+# two families: an older ABI that only older releases ship (see gen_deps_tables.py).
 libc.so.6
 libgcc_s.so.1
 libm.so.6
@@ -400,8 +401,8 @@ libXcomposite.so.1
 libgtk-x11-2.0.so.0
 libdcmimage.so.19
 libkigal.so.9.0.9
-libssl.so.1.1
-libcrypto.so.1.1
++libssl.so.1.1
++libcrypto.so.1.1
 libffi.so.7
 libffi.so.6
 libjpeg.so.8
