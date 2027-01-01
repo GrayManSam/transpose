@@ -11,8 +11,10 @@ import io
 import json
 import subprocess
 import tarfile
+import threading
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -86,7 +88,10 @@ def drive(
             await settle(pilot)
             await asyncio.wait_for(body(pilot), timeout=60)
 
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    finally:
+        app.state.drop_plan()  # as transpose.tui.app.run does: no staging left in /tmp
 
 
 async def settle(pilot: Pilot[int]) -> None:
@@ -862,3 +867,254 @@ def test_o_jumps_to_the_output_folder(pkg_dir: Path, pkg_file: Path, tmp_path: P
 
     drive(app, body)
     assert (other / OUT_NAME).is_file()
+
+
+# ── work in progress: no double starts, no pulling the plan out from under it ─
+
+
+class Gate:
+    """Holds a worker thread at one point until the test lets it go."""
+
+    def __init__(self) -> None:
+        self.reached = threading.Event()
+        self.go = threading.Event()
+        self.calls = 0
+
+    def hold(self) -> None:
+        self.calls += 1
+        self.reached.set()
+        assert self.go.wait(10), "the test never released the worker"
+
+    async def wait_reached(self, pilot: Pilot[int]) -> None:
+        for _ in range(500):
+            if self.reached.is_set():
+                return
+            await pilot.pause(0.01)
+        raise AssertionError("the worker never reached the gate")
+
+
+@pytest.fixture
+def slow_payload(monkeypatch: pytest.MonkeyPatch) -> Gate:
+    """The tarball writer stops after the metadata, before the payload: a half-written file."""
+    from transpose.formats import tarball
+
+    gate = Gate()
+    real = tarball.add_payload
+
+    def held(*args: Any, **kwargs: Any) -> None:
+        gate.hold()
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(tarball, "add_payload", held)
+    return gate
+
+
+def members(path: Path) -> list[str]:
+    with tarfile.open(path) as tar:
+        return tar.getnames()
+
+
+def test_escape_during_a_write_waits_and_the_file_is_whole(
+    pkg_dir: Path, pkg_file: Path, out_dir: Path, slow_payload: Gate
+) -> None:
+    app = make_app(pkg_dir, out_dir)
+
+    async def body(pilot: Pilot[int]) -> None:
+        await to_report(pilot, pkg_file)
+        plan = app.state.plan
+        assert plan is not None
+        await pilot.press("w")
+        await slow_payload.wait_reached(pilot)
+        assert f"Writing {OUT_NAME} …  ·  esc and q wait until this is done" in text(app)
+        assert app.screen.query_one("#write", Button).disabled
+        await pilot.press("escape")
+        await pilot.pause()
+        assert isinstance(app.screen, ReportScreen)  # held back, not gone
+        assert app.state.plan is plan and plan.staging.exists()
+        slow_payload.go.set()
+        await settle(pilot)
+        assert isinstance(app.screen, DoneScreen)
+
+    drive(app, body)
+    assert "hello-1.2.3-1.x86_64/payload/usr/bin/hello" in members(out_dir / OUT_NAME)
+
+
+def test_quit_during_a_write_waits_for_it_then_quits(
+    pkg_dir: Path, pkg_file: Path, out_dir: Path, slow_payload: Gate
+) -> None:
+    app = make_app(pkg_dir, out_dir)
+    staging: list[Path] = []
+
+    async def body(pilot: Pilot[int]) -> None:
+        await to_report(pilot, pkg_file)
+        assert app.state.plan is not None
+        staging.append(app.state.plan.staging)
+        await pilot.press("w")
+        await slow_payload.wait_reached(pilot)
+        await pilot.press("ctrl+q")
+        await pilot.pause()
+        assert not isinstance(app.screen, ConfirmModal)  # no "nothing is saved" promise
+        assert "quitting when this is done" in text(app)
+        assert app.return_code is None and staging[0].exists()
+        slow_payload.go.set()
+        for _ in range(500):
+            if app.return_code is not None:
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError("the wizard did not quit after the write")
+
+    drive(app, body)
+    assert app.return_code == 0
+    assert not staging[0].exists()
+    assert "hello-1.2.3-1.x86_64/payload/usr/bin/hello" in members(out_dir / OUT_NAME)
+
+
+def test_a_failed_write_leaves_no_half_written_file(
+    pkg_dir: Path, pkg_file: Path, out_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from transpose.formats import tarball
+
+    def broken(*args: Any, **kwargs: Any) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(tarball, "add_payload", broken)
+    app = make_app(pkg_dir, out_dir)
+
+    async def body(pilot: Pilot[int]) -> None:
+        await to_report(pilot, pkg_file)
+        await pilot.press("w")
+        await settle(pilot)
+        assert isinstance(app.screen, ReportScreen)
+        shown = text(app)
+        assert "ERROR" in shown and "The half-written file was removed." in shown
+        assert not app.screen.query_one("#write", Button).disabled
+
+    drive(app, body)
+    assert not (out_dir / OUT_NAME).exists()
+
+
+def test_remove_partial_keeps_an_untouched_existing_file(tmp_path: Path) -> None:
+    kept = tmp_path / "kept"
+    kept.write_text("keep me")
+    assert not flow.remove_partial(flow.mark_output(kept))
+    assert kept.read_text() == "keep me"
+    new = tmp_path / "new"
+    mark = flow.mark_output(new)
+    new.write_text("half")
+    assert flow.remove_partial(mark) and not new.exists()
+
+
+def test_pressing_enter_twice_on_a_target_checks_once(
+    pkg_dir: Path, pkg_file: Path, out_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = Gate()
+    real = convert.prepare
+
+    def slow(path: Path, to: str, **kwargs: Any) -> convert.Plan:
+        gate.hold()
+        return real(path, to, **kwargs)
+
+    monkeypatch.setattr(convert, "prepare", slow)
+    app = make_app(pkg_dir, out_dir)
+
+    async def body(pilot: Pilot[int]) -> None:
+        await open_file(pilot, pkg_file)
+        await pilot.press("enter")
+        await settle(pilot)
+        assert isinstance(app.screen, TargetScreen)
+        await pilot.press("enter")
+        await gate.wait_reached(pilot)
+        assert "Checking hello for" in text(app)
+        assert app.screen.query_one("#targets", OptionList).disabled
+        await pilot.press("enter")
+        await pilot.press("escape")  # held back too
+        await pilot.pause()
+        assert isinstance(app.screen, TargetScreen)
+        gate.go.set()
+        await settle(pilot)
+        kinds = [type(s).__name__ for s in app.screen_stack]
+        assert kinds.count("ReportScreen") == 1, kinds
+        assert gate.calls == 1
+        await pilot.press("escape")
+        assert isinstance(app.screen, TargetScreen)
+        assert app.screen.focused is app.screen.query_one("#targets", OptionList)
+
+    drive(app, body)
+
+
+def test_pressing_w_twice_writes_once(
+    pkg_dir: Path, pkg_file: Path, out_dir: Path, slow_payload: Gate
+) -> None:
+    app = make_app(pkg_dir, out_dir)
+
+    async def body(pilot: Pilot[int]) -> None:
+        await to_report(pilot, pkg_file)
+        await pilot.press("w")
+        await slow_payload.wait_reached(pilot)
+        await pilot.press("w")
+        await pilot.press("tab", "enter")  # nothing else starts a write either
+        slow_payload.go.set()
+        await settle(pilot)
+        kinds = [type(s).__name__ for s in app.screen_stack]
+        assert kinds.count("DoneScreen") == 1, kinds
+        assert slow_payload.calls == 1
+
+    drive(app, body)
+
+
+# ── display details ─────────────────────────────────────────────────────────
+
+
+def test_package_card_shows_the_resolved_path(pkg_dir: Path, pkg_file: Path, out_dir: Path) -> None:
+    app = make_app(pkg_dir, out_dir)
+
+    async def body(pilot: Pilot[int]) -> None:
+        await open_file(pilot, out_dir / ".." / "in" / OUT_NAME)
+        assert isinstance(app.screen, PackageScreen)
+        shown = text(app)
+        assert str(pkg_file.resolve()) in shown
+        assert "/../" not in shown
+
+    drive(app, body)
+
+
+def test_tarball_report_lists_dependencies_as_not_mapped(
+    pkg_dir: Path, pkg_file: Path, out_dir: Path
+) -> None:
+    app = make_app(pkg_dir, out_dir)
+
+    async def body(pilot: Pilot[int]) -> None:
+        await to_report(pilot, pkg_file)
+        shown = text(app)
+        assert "none to map" not in shown
+        assert "Dependencies: not mapped." in shown
+        assert "glibc >= 2.31" in shown and "(not mapped)" in shown
+
+    drive(app, body)
+
+
+def test_report_footer_shows_ctrl_q_while_typing_the_folder(
+    pkg_dir: Path, pkg_file: Path, out_dir: Path
+) -> None:
+    app = make_app(pkg_dir, out_dir)
+
+    def shown_quit_keys() -> set[str]:
+        return {
+            key
+            for key, active in app.screen.active_bindings.items()
+            if active.binding.show and active.binding.description == "Quit"
+        }
+
+    async def body(pilot: Pilot[int]) -> None:
+        assert shown_quit_keys() == {"ctrl+q"}  # File step: typing in the path box
+        await to_report(pilot, pkg_file)
+        assert shown_quit_keys() == {"q"}
+        await pilot.press("o")
+        await pilot.pause()
+        assert shown_quit_keys() == {"ctrl+q"}
+        await pilot.press("q")
+        assert app.screen.query_one("#out-dir", Input).value.endswith("q")
+        await pilot.press("ctrl+q")
+        assert isinstance(app.screen, ConfirmModal)
+
+    drive(app, body)

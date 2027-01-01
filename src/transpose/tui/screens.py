@@ -8,6 +8,8 @@ Reading, checking and writing run in worker threads through the adapter in
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -45,7 +47,13 @@ class WizardScreen(Screen[None]):
 
     STEP = 1
     HELP = ""
-    BINDINGS = [Binding("escape", "back", "Back")]
+    BINDINGS = [
+        Binding("escape", "back", "Back"),
+        # q types a letter in a text box, so there the footer shows the quit key
+        # that always works. Priority, so this shown binding wins over the app's
+        # hidden ctrl+q while a box has focus; both do the same thing.
+        Binding("ctrl+q", "typing_quit", "Quit", priority=True),
+    ]
 
     @property
     def wizard(self) -> WizardApp:
@@ -66,15 +74,43 @@ class WizardScreen(Screen[None]):
         yield from ()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        return not (action == "back" and self.STEP == 1)
+        if action == "back":
+            if self.STEP == 1:
+                return False
+            return None if self.wizard.working else True  # shown dimmed while busy
+        if action == "typing_quit":
+            return isinstance(self.focused, Input)
+        return True
 
     def action_back(self) -> None:
         self.wizard.go_back()
 
-    def busy(self, message: str) -> None:
+    def action_typing_quit(self) -> None:
+        self.wizard.action_request_quit()
+
+    def on_descendant_focus(self) -> None:
+        self.refresh_bindings()
+
+    def on_descendant_blur(self) -> None:
+        self.refresh_bindings()
+
+    def work_changed(self) -> None:
+        """Show what is running and hold back the keys that would disturb it."""
+        w = self.wizard
         status = self.query_one("#status", Static)
-        status.update(message)
-        status.display = bool(message)
+        if w.working:
+            then = (
+                "quitting when this is done"
+                if w.quit_pending
+                else "esc and q wait until this is done"
+            )
+            status.update(f"{w.working}  ·  {then}")
+        status.display = bool(w.working)
+        self.hold_controls(bool(w.working))
+        self.refresh_bindings()
+
+    def hold_controls(self, busy: bool) -> None:
+        """Disable this step's controls while work runs (screens override)."""
 
 
 # ── 1 File ───────────────────────────────────────────────────────────────────
@@ -101,8 +137,6 @@ content, not its name. Nothing is changed in this step."""
 
     BINDINGS = [
         Binding("down", "browse", "Browse"),
-        # q types a letter in the path box, so show the quit key that always works
-        Binding("ctrl+q", "app.request_quit", "Quit"),
     ]
 
     def body(self) -> ComposeResult:
@@ -171,6 +205,10 @@ content, not its name. Nothing is changed in this step."""
         self.query_one("#folder", Static).update(f"Folder: {event.path}")
 
     def open(self, path: Path) -> None:
+        if self.wizard.working:  # already reading a file
+            return
+        with contextlib.suppress(OSError, RuntimeError):  # else shown as typed
+            path = path.resolve()
         problem = self.query_one("#problem", ProblemBox)
         problem.show(None)
         if not path.is_file():
@@ -182,8 +220,8 @@ content, not its name. Nothing is changed in this step."""
                 )
             )
             return
-        self.busy(f"Reading {path.name} …")
-        self._read(path)
+        if self.wizard.begin_work(f"Reading {path.name} …"):
+            self._read(path)
 
     @work(thread=True, exclusive=True, group="read")
     def _read(self, path: Path) -> None:
@@ -195,11 +233,13 @@ content, not its name. Nothing is changed in this step."""
         self.app.call_from_thread(self._opened, path, pkg)
 
     def _failed(self, exc: Exception) -> None:
-        self.busy("")
+        if self.wizard.end_work():
+            return
         self.query_one("#problem", ProblemBox).show(flow.explain(exc, "read"))
 
     def _opened(self, path: Path, pkg: Package) -> None:
-        self.busy("")
+        if self.wizard.end_work():
+            return
         self.wizard.opened(path, pkg)
 
 
@@ -313,11 +353,17 @@ see the compatibility report, but nothing can be written.
         choice = self.choices[event.option_index]
         st = self.wizard.state
         assert st.path is not None
+        name = st.package.name if st.package else st.path.name
+        if not self.wizard.begin_work(f"Checking {name} for {choice.label} …"):
+            return  # a check is already running
         self.query_one("#problem", ProblemBox).show(None)
-        self.busy(
-            f"Checking {st.package.name if st.package else st.path.name} for {choice.label} …"
-        )
         self._prepare(st.path, choice)
+
+    def hold_controls(self, busy: bool) -> None:
+        targets = self.query_one("#targets", OptionList)
+        targets.disabled = busy
+        if not busy:
+            targets.focus()
 
     @work(thread=True, exclusive=True, group="prepare")
     def _prepare(self, path: Path, choice: flow.TargetChoice) -> None:
@@ -329,11 +375,14 @@ see the compatibility report, but nothing can be written.
         self.app.call_from_thread(self._prepared, choice, plan)
 
     def _failed(self, exc: Exception) -> None:
-        self.busy("")
+        if self.wizard.end_work():
+            return
         self.query_one("#problem", ProblemBox).show(flow.explain(exc, "prepare"))
 
     def _prepared(self, choice: flow.TargetChoice, plan: convert.Plan) -> None:
-        self.busy("")
+        if self.wizard.end_work():  # quitting: this check is never shown
+            plan.close()
+            return
         self.wizard.prepared(choice, plan)
 
 
@@ -386,6 +435,18 @@ written until you press w (or the Write button). Nothing is ever installed.
                 )
                 table.add_columns("Relation", "Original", "On target", "How", "Note")
                 for row in flow.mapping_rows(plan):
+                    table.add_row(*row)
+                yield table
+            elif plan.target is None and (unmapped := flow.unmapped_rows(pkg)):
+                yield Static(
+                    "Dependencies: not mapped. A plain tarball has no target distro, so these"
+                    " keep their original names; make sure the target system provides them.",
+                    classes="section",
+                    markup=False,
+                )
+                table = DataTable(id="mapping", cursor_type="row", zebra_stripes=False)
+                table.add_columns("Relation", "Original", "On target", "How", "Note")
+                for row in unmapped:
                     table.add_row(*row)
                 yield table
             else:
@@ -467,8 +528,23 @@ written until you press w (or the Write button). Nothing is ever installed.
             if flow.same_file(out, plan.source):
                 exists = "  (this is the file you are converting: pick another folder)"
         will.update(f"Will write: {out}{exists}")
-        button.disabled = False
+        button.disabled = bool(self.wizard.working)
         return out
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action in ("write", "folder") and self.wizard.working:
+            return None  # shown dimmed while the file is being written
+        return super().check_action(action, parameters)
+
+    def hold_controls(self, busy: bool) -> None:
+        for widget in self.query("#out-dir, #keep-scripts"):
+            widget.disabled = busy
+        self.query_one("#write", Button).disabled = busy
+        if not busy:
+            self._refresh_target()
+            button = self.query_one("#write", Button)
+            if not button.disabled:
+                button.focus()
 
     @on(Input.Changed, "#out-dir")
     def _out_changed(self, event: Input.Changed) -> None:
@@ -483,6 +559,8 @@ written until you press w (or the Write button). Nothing is ever installed.
         self.action_write()
 
     def action_write(self) -> None:
+        if self.wizard.working:  # a write is already running
+            return
         out = self._refresh_target()
         plan = self.wizard.state.plan
         if out is None or plan is None:
@@ -537,27 +615,40 @@ written until you press w (or the Write button). Nothing is ever installed.
         boxes = self.query("#keep-scripts")
         if boxes:
             keep = self.query_one("#keep-scripts", Checkbox).value
+        out = self._refresh_target()
+        plan = self.wizard.state.plan
+        if out is None or plan is None:
+            return
+        if not self.wizard.begin_work(f"Writing {out.name} …"):
+            return
         self.query_one("#problem", ProblemBox).show(None)
-        self.busy("Writing …")
-        self._write(self._out_dir(), keep)
+        self._write(plan, self._out_dir(), keep, flow.mark_output(out))
 
     @work(thread=True, exclusive=True, group="write")
-    def _write(self, out_dir: Path, keep_scripts: bool) -> None:
-        plan = self.wizard.state.plan
-        assert plan is not None
+    def _write(
+        self, plan: convert.Plan, out_dir: Path, keep_scripts: bool, mark: flow.FileMark
+    ) -> None:
         try:
             out = plan.write(out_dir, keep_scripts=keep_scripts)
         except Exception as e:  # shown to the person, never a crash
-            self.app.call_from_thread(self._failed, e)
+            removed = flow.remove_partial(mark)  # never leave a half-written package
+            self.app.call_from_thread(self._failed, e, removed)
             return
         self.app.call_from_thread(self._written, out)
 
-    def _failed(self, exc: Exception) -> None:
-        self.busy("")
-        self.query_one("#problem", ProblemBox).show(flow.explain(exc, "write"))
+    def _failed(self, exc: Exception, removed: bool) -> None:
+        if self.wizard.end_work():
+            return
+        problem = flow.explain(exc, "write")
+        if removed:
+            problem = dataclasses.replace(
+                problem, why=f"{problem.why} The half-written file was removed."
+            )
+        self.query_one("#problem", ProblemBox).show(problem)
 
     def _written(self, out: Path) -> None:
-        self.busy("")
+        if self.wizard.end_work():  # quitting: the file is complete, nothing else to show
+            return
         self.wizard.written(out)
 
 

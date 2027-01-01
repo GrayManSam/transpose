@@ -189,6 +189,16 @@ def package_rows(pkg: Package, path: Path) -> list[tuple[str, str]]:
     ]
 
 
+def unmapped_rows(pkg: Package) -> list[tuple[str, str, str, str, str]]:
+    """Dependencies of a package converted without a target distro (tarball)."""
+    needs = (Relation.DEPENDS, Relation.RECOMMENDS, Relation.SUGGESTS)
+    return [
+        (r.value, str(d), "(not mapped)", "tarball", "provide it yourself" if r in needs else "")
+        for r, ds in pkg.relations.items()
+        for d in ds
+    ]
+
+
 # ── Target step ──────────────────────────────────────────────────────────────
 
 
@@ -271,6 +281,41 @@ def same_file(a: Path, b: Path) -> bool:
         return a.samefile(b)
     except OSError:
         return False
+
+
+@dataclass(frozen=True, slots=True)
+class FileMark:
+    """What was at an output path before a write: (inode, size, mtime) or None."""
+
+    path: Path
+    before: tuple[int, int, int] | None
+
+
+def _stamp(path: Path) -> tuple[int, int, int] | None:
+    try:
+        st = path.lstat()
+    except OSError:
+        return None
+    return (st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def mark_output(path: Path) -> FileMark:
+    return FileMark(path, _stamp(path))
+
+
+def remove_partial(mark: FileMark) -> bool:
+    """After a failed write, delete what it left behind; True if something was removed.
+
+    A file that was already there and that the failed write never touched stays.
+    """
+    now = _stamp(mark.path)
+    if now is None or now == mark.before or mark.path.is_dir():
+        return False
+    try:
+        mark.path.unlink()
+    except OSError:
+        return False
+    return True
 
 
 def mapping_rows(plan: convert.Plan) -> list[tuple[str, str, str, str, str]]:

@@ -3,6 +3,10 @@
 Keys that work on every step: F1 (or ?) help, esc back, q quit (ctrl+q
 while typing in a box), ctrl+t light/dark theme. Quitting asks first only
 when a checked conversion has not been written yet.
+
+While a file is being read, checked or written, esc is held back and a quit
+waits for that work to finish, so the staging folder is never removed under
+a running write and no half-written file is left behind.
 """
 
 from __future__ import annotations
@@ -12,6 +16,7 @@ from pathlib import Path
 
 from textual.app import App
 from textual.binding import Binding
+from textual.widgets import Input
 
 from .. import convert, distros
 from ..distros import Distro
@@ -61,7 +66,7 @@ class WizardApp(App[int]):
     BINDINGS = [
         Binding("f1", "help", "Help", priority=True),
         Binding("question_mark", "help", "Help", show=False),
-        Binding("q", "request_quit", "Quit"),
+        Binding("q", "quit_key", "Quit"),
         Binding("ctrl+q,ctrl+c", "request_quit", "Quit", show=False, priority=True),
         Binding("ctrl+t", "toggle_theme", "Theme", show=False),
     ]
@@ -80,6 +85,8 @@ class WizardApp(App[int]):
             distros.detect_host() if host is _DETECT else host if isinstance(host, Distro) else None
         )
         self.state = WizardState()
+        self.working = ""  # what a worker is doing now ("" when idle)
+        self.quit_pending = False
 
     def on_mount(self) -> None:
         self.register_theme(DARK)
@@ -102,9 +109,40 @@ class WizardApp(App[int]):
         self.state.written = out
         self.push_screen(DoneScreen())
 
+    # ── background work ──────────────────────────────────────────────────────
+
+    def begin_work(self, what: str) -> bool:
+        """Claim the one worker slot; False while other work is still running."""
+        if self.working:
+            return False
+        self.working = what
+        self._work_changed()
+        return True
+
+    def end_work(self) -> bool:
+        """Release the slot. True when a quit was waiting: the caller must stop."""
+        self.working = ""
+        if self.quit_pending:
+            self.finish()
+            return True
+        if isinstance(self.screen, HelpModal):  # results show on the step, not under help
+            self.pop_screen()
+        self._work_changed()
+        return False
+
+    def _work_changed(self) -> None:
+        screen = self.screen
+        if isinstance(screen, WizardScreen):
+            screen.work_changed()
+
+    # ── navigation (held back while work runs) ───────────────────────────────
+
     def go_back(self) -> None:
         screen = self.screen
         if isinstance(screen, FileScreen) or not isinstance(screen, WizardScreen):
+            return
+        if self.working:
+            self.bell()
             return
         if isinstance(screen, ReportScreen):
             self.state.drop_plan()
@@ -113,6 +151,9 @@ class WizardApp(App[int]):
         self.pop_screen()
 
     def start_over(self) -> None:
+        if self.working:
+            self.bell()
+            return
         self.state.drop_plan()
         self.state.path = self.state.package = None
         while not isinstance(self.screen, FileScreen):
@@ -134,8 +175,20 @@ class WizardApp(App[int]):
         st = self.state
         return st.plan is not None and st.written is None
 
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        # q types a letter in a text box; the screen shows ctrl+q there instead
+        return not (action == "quit_key" and isinstance(self.focused, Input))
+
+    def action_quit_key(self) -> None:
+        self.action_request_quit()
+
     def action_request_quit(self) -> None:
         if isinstance(self.screen, ConfirmModal | HelpModal):
+            return
+        if self.working:
+            # never pull the staging folder out from under a running worker
+            self.quit_pending = True
+            self._work_changed()
             return
         if not self.would_lose_work():
             self.finish()
