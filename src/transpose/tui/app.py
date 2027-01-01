@@ -119,9 +119,15 @@ class WizardApp(App[int]):
         self._work_changed()
         return True
 
-    def end_work(self) -> bool:
-        """Release the slot. True when a quit was waiting: the caller must stop."""
+    def end_work(self, *, failed_write: bool = False) -> bool:
+        """Release the slot. True when a quit was waiting: the caller must stop.
+
+        A write that failed cancels a waiting quit: the person asked to quit
+        after the file was saved, and it was not, so the error must be seen.
+        """
         self.working = ""
+        if self.quit_pending and failed_write:
+            self.quit_pending = False
         if self.quit_pending:
             self.finish()
             return True

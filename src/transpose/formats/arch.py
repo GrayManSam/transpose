@@ -367,11 +367,10 @@ _CHUNK = 1 << 20
 def unique_paths(files: list[FileEntry]) -> list[FileEntry]:
     """Refuse a manifest that names a non-directory path twice.
 
-    tar extraction lets the last member win, so ``usr/x`` as a file followed by
-    ``usr/x`` as a symlink leaves a symlink on disk while the manifest still
-    lists the file; reading it back would follow the link out of staging. No
-    package built by makepkg or abuild repeats a path. A directory listed twice
-    is harmless and kept once (the last entry, as extraction does).
+    Core staging already lets the last tar member win and drops the stale
+    entry; this is the writer's guard (and a reader backstop) against a
+    manifest whose entry no longer matches what is on disk. A directory
+    listed twice is harmless and kept once.
     """
     last: dict[str, FileEntry] = {}
     for f in files:

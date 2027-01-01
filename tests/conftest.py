@@ -20,17 +20,28 @@ def sample_package(tmp_path: Path) -> Package:
     (root / "usr/share/doc/hello/README").write_text("hello docs\n")
     (root / "etc/hello.conf").write_text("greeting=hi\n")
     (root / "usr/bin/hi").symlink_to("hello")
+
+    def size(rel: str) -> int:
+        return (root / rel).stat().st_size
+
     files = [
         FileEntry("/etc", FileKind.DIR, 0o755),
-        FileEntry("/etc/hello.conf", FileKind.FILE, 0o644, size=12, is_config=True),
+        FileEntry(
+            "/etc/hello.conf", FileKind.FILE, 0o644, size=size("etc/hello.conf"), is_config=True
+        ),
         FileEntry("/usr", FileKind.DIR, 0o755),
         FileEntry("/usr/bin", FileKind.DIR, 0o755),
-        FileEntry("/usr/bin/hello", FileKind.FILE, 0o755, size=22),
+        FileEntry("/usr/bin/hello", FileKind.FILE, 0o755, size=size("usr/bin/hello")),
         FileEntry("/usr/bin/hi", FileKind.SYMLINK, 0o777, link_target="hello"),
         FileEntry("/usr/share", FileKind.DIR, 0o755),
         FileEntry("/usr/share/doc", FileKind.DIR, 0o755),
         FileEntry("/usr/share/doc/hello", FileKind.DIR, 0o755),
-        FileEntry("/usr/share/doc/hello/README", FileKind.FILE, 0o644, size=11),
+        FileEntry(
+            "/usr/share/doc/hello/README",
+            FileKind.FILE,
+            0o644,
+            size=size("usr/share/doc/hello/README"),
+        ),
     ]
     return Package(
         name="hello",

@@ -5,7 +5,8 @@ from __future__ import annotations
 import importlib
 from pathlib import Path
 
-from ..model import Format, TransposeError
+from ..model import Format, TransposeError, UnsafePackageError
+from ._tar import CORRUPT
 from .base import Reader, WriteOptions, Writer
 
 __all__ = [
@@ -19,6 +20,8 @@ __all__ = [
     "writable",
 ]
 
+_NOT_THIS_FORMAT: tuple[type[BaseException], ...] = (*CORRUPT, UnsafePackageError)
+
 # format -> module under transpose.formats
 _MODULES: dict[Format, str] = {
     Format.DEB: "deb",
@@ -30,9 +33,12 @@ _MODULES: dict[Format, str] = {
 
 
 def _module_attr(fmt: Format, attr: str) -> object | None:
+    name = f"{__name__}.{_MODULES[fmt]}"
     try:
-        mod = importlib.import_module(f"{__name__}.{_MODULES[fmt]}")
-    except ModuleNotFoundError:
+        mod = importlib.import_module(name)
+    except ModuleNotFoundError as e:
+        if e.name != name:  # the format exists but something it imports is missing
+            raise
         return None
     return getattr(mod, attr, None)
 
@@ -64,6 +70,9 @@ def detect(path: Path) -> Format:
     with path.open("rb") as fh:
         head = fh.read(4096)
     for fmt in readable():
-        if reader_for(fmt).sniff(path, head):
-            return fmt
+        try:
+            if reader_for(fmt).sniff(path, head):
+                return fmt
+        except _NOT_THIS_FORMAT:  # a damaged file is simply not this format
+            continue
     raise TransposeError(f"{path.name}: not a package format transpose can read")

@@ -468,7 +468,9 @@ def test_spec_injection_is_inert(sample_package: Package, tmp_path: Path) -> Non
     sample_package.scripts = Scriptlets(
         post_install=f"echo %s %{{name}} %(touch {marker})\n%files\n"
     )
-    sample_package.relations[Relation.DEPENDS].append(Dependency(f"x%(touch {marker})"))
+    # dependency names cannot hold spaces (the model refuses them); ${IFS} stands in
+    evil_dep = f"x%(touch${{IFS}}{marker})"
+    sample_package.relations[Relation.DEPENDS].append(Dependency(evil_dep))
     out = WRITER.write(sample_package, WriteOptions(out_dir=tmp_path / "out"))
     assert not marker.exists()
     back = READER.read(out, tmp_path / "back")
@@ -477,7 +479,7 @@ def test_spec_injection_is_inert(sample_package: Package, tmp_path: Path) -> Non
     assert back.scripts.post_install.strip() == f"echo %s %{{name}} %(touch {marker})\n%files"
     assert back.scripts.pre_install == ""
     assert any("indented" in n for n in sample_package.notes)
-    assert any("cannot express" in n for n in sample_package.notes)
+    assert evil_dep in [d.name for d in back.relations[Relation.DEPENDS]]  # literal, not run
 
 
 @needs_rpmbuild
@@ -545,6 +547,16 @@ def test_script_with_other_interpreter_gets_its_own_p(
     scripts = rpmq("-qp", "--scripts", str(out))
     assert "preinstall scriptlet (using /usr/bin/perl):\nprint 1;" in scripts
     assert "postinstall scriptlet (using /bin/sh):\necho hi" in scripts
+
+
+def test_relation_rpm_cannot_express_is_dropped_with_a_note(sample_package: Package) -> None:
+    from transpose.formats.rpm import _relation_lines
+
+    sample_package.relations[Relation.DEPENDS] = [Dependency("a,b"), Dependency("ok")]
+    notes: list[str] = []
+    lines = _relation_lines(sample_package, notes)
+    assert "Requires: ok" in lines and not any("a,b" in line for line in lines)
+    assert any("cannot express" in n and "a,b" in n for n in notes)
 
 
 @needs_rpmbuild

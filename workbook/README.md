@@ -48,4 +48,7 @@ See [docs/SPEC.md §6](../docs/SPEC.md). File ownership is disjoint so units bui
 
 | Run | Date | Result |
 |---|---|---|
-| transpose-v002 | 2027-01-01 | in progress |
+| core review 1 (Codex via First Chair) | 2027-01-01 | 4 blockers + serious findings fixed in f1ac807 |
+| core review 2 (Copilot via First Chair) | 2027-01-01 | 28 findings triaged, real ones fixed in 9459c7b |
+| core verify (Codex lead, Copilot critic) | 2027-01-01 | 17 findings fixed in d70700e, 0d2ae81; released v0.0.2a |
+| transpose-v002 (agent build: deb, rpm, arch/apk, deps, wizard) | 2027-01-01 | units built and reviewed; integration and QA running; target v0.0.3a |

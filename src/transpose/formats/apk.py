@@ -312,15 +312,17 @@ def _sha1(data: bytes) -> str:
 
 
 def _check_checksums(members: list[tarfile.TarInfo], root: Path) -> None:
-    for m in members:
+    # Staging lets the last member for a path win, so only that header
+    # describes what is on disk; an earlier one is stale and is not checked.
+    last = {safety.normalize_member(m.name): m for m in members}
+    for ipath, m in last.items():
         want = m.pax_headers.get(CHECKSUM_KEY)
         if not want:
             continue
         if m.issym():
             got = _sha1(m.linkname.encode("utf-8", "surrogateescape"))
         elif m.isfile():
-            # stage_payload refused repeated paths, so this member is the one on disk
-            got = hash_file(safety.staged_path(root, safety.normalize_member(m.name)), "sha1")
+            got = hash_file(safety.staged_path(root, ipath), "sha1")
         else:
             continue
         if got != want.lower():

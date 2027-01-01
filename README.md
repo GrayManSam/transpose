@@ -14,8 +14,8 @@ transpose inspect foo.pkg.tar.zst --json
 transpose targets                           # what this machine is, and every target
 ```
 
-> **Status: v0.0.1a, pre-release.** The core pipeline, safety layer and portable tarball format
-> work today. deb, rpm, Arch, Alpine, dependency mapping and the wizard are being built in the
+> **Status: v0.0.2a, pre-release.** The core pipeline, safety layer and portable tarball format
+> work today, hardened by three independent reviews. deb, rpm, Arch, Alpine, dependency mapping and the wizard are being built in the
 > open; see [TODO.md](TODO.md) and [docs/SPEC.md](docs/SPEC.md).
 
 ## Why not alien?

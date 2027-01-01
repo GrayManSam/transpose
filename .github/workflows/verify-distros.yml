@@ -1,0 +1,68 @@
+name: verify-distros
+# Checks every glibc version in src/transpose/data/distros.json against the
+# distro's official container image. Rolling/musl entries (glibc null) must
+# really be rolling or musl: the job just records what the image ships.
+on:
+  pull_request:
+    paths:
+      - src/transpose/data/distros.json
+      - scripts/distro-images.json
+      - scripts/distro_matrix.py
+      - .github/workflows/verify-distros.yml
+  push:
+    branches: [main]
+    paths:
+      - src/transpose/data/distros.json
+      - scripts/distro-images.json
+      - scripts/distro_matrix.py
+      - .github/workflows/verify-distros.yml
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - id: m
+        run: |
+          matrix=$(python3 scripts/distro_matrix.py)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+  verify:
+    needs: matrix
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.matrix.outputs.matrix) }}
+    container: ${{ matrix.image }}
+    steps:
+      - name: Compare glibc
+        shell: sh
+        run: |
+          line=$(ldd --version 2>&1 | head -n1 || true)
+          echo "${{ matrix.key }} (${{ matrix.image }}): $line"
+          [ -n "$line" ] || { echo "::error::${{ matrix.key }}: ldd printed nothing"; exit 1; }
+          case "$line" in
+            *musl*) have=musl ;;
+            *) have=$(echo "$line" | grep -oE '[0-9]+\.[0-9]+' | tail -n1) ;;
+          esac
+          libc="${{ matrix.libc }}"
+          want="${{ matrix.glibc }}"
+          if [ "$libc" = musl ]; then
+            [ "$have" = musl ] || { echo "::error::${{ matrix.key }}: expected musl, image ships glibc $have"; exit 1; }
+            echo "OK musl"; exit 0
+          fi
+          [ "$have" != musl ] || { echo "::error::${{ matrix.key }}: expected glibc, image ships musl"; exit 1; }
+          [ -n "$have" ] || { echo "::error::${{ matrix.key }}: could not read a glibc version"; exit 1; }
+          if [ -z "$want" ]; then
+            echo "OK rolling glibc (image ships $have)"; exit 0
+          fi
+          if [ "$have" != "$want" ]; then
+            echo "::error::${{ matrix.key }}: distros.json says glibc $want, image ships $have"
+            exit 1
+          fi
+          echo "OK glibc $have"

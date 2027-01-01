@@ -622,29 +622,25 @@ written until you press w (or the Write button). Nothing is ever installed.
         if not self.wizard.begin_work(f"Writing {out.name} …"):
             return
         self.query_one("#problem", ProblemBox).show(None)
-        self._write(plan, self._out_dir(), keep, flow.mark_output(out))
+        self._write(plan, self._out_dir(), keep)
 
     @work(thread=True, exclusive=True, group="write")
-    def _write(
-        self, plan: convert.Plan, out_dir: Path, keep_scripts: bool, mark: flow.FileMark
-    ) -> None:
+    def _write(self, plan: convert.Plan, out_dir: Path, keep_scripts: bool) -> None:
+        # Plan.write builds in a temp folder and renames into place only on
+        # success, so a failure here never leaves a half-written package.
         try:
             out = plan.write(out_dir, keep_scripts=keep_scripts)
         except Exception as e:  # shown to the person, never a crash
-            removed = flow.remove_partial(mark)  # never leave a half-written package
-            self.app.call_from_thread(self._failed, e, removed)
+            self.app.call_from_thread(self._failed, e)
             return
         self.app.call_from_thread(self._written, out)
 
-    def _failed(self, exc: Exception, removed: bool) -> None:
-        if self.wizard.end_work():
-            return
+    def _failed(self, exc: Exception) -> None:
+        self.wizard.end_work(failed_write=True)
         problem = flow.explain(exc, "write")
-        if removed:
-            problem = dataclasses.replace(
-                problem, why=f"{problem.why} The half-written file was removed."
-            )
-        self.query_one("#problem", ProblemBox).show(problem)
+        self.query_one("#problem", ProblemBox).show(
+            dataclasses.replace(problem, why=f"{problem.why} No file was written.")
+        )
 
     def _written(self, out: Path) -> None:
         if self.wizard.end_work():  # quitting: the file is complete, nothing else to show

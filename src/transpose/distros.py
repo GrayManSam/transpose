@@ -57,14 +57,8 @@ def get(key: str) -> Distro:
 
 
 def default_for(fmt: Format) -> Distro | None:
-    """A sensible target when the user names only a format (newest LTS-ish)."""
-    preferred = {
-        Format.DEB: "ubuntu:24.04",
-        Format.RPM: "fedora:43",
-        Format.ARCH: "arch:rolling",
-        Format.APK: "alpine:3.21",
-    }
-    key = preferred.get(fmt)
+    """A sensible target when the user names only a format (from data/distros.json)."""
+    key = _data()["defaults"].get(fmt.value)
     return get(key) if key else None
 
 
@@ -74,10 +68,18 @@ def canonical_arch(name: str) -> str:
     ``amd64`` -> ``x86_64``, ``arm64`` -> ``aarch64``, ``all``/``any`` -> ``noarch``.
     Unknown names pass through unchanged so nothing is silently rewritten.
     """
-    for canon, names in _data()["arch_names"].items():
+    data = _data()
+    alias = data["arch_aliases"].get(name)
+    if alias:
+        return str(alias)
+    for canon, names in data["arch_names"].items():
         if name == canon or name in names.values():
             return str(canon)
     return name
+
+
+def is_known_arch(canon: str) -> bool:
+    return canon in _data()["arch_names"]
 
 
 def arch_for(canon: str, fmt: Format) -> str:
@@ -90,35 +92,67 @@ def arch_for(canon: str, fmt: Format) -> str:
     return str(names[fmt.value])
 
 
-def detect_host(os_release: Path = Path("/etc/os-release")) -> Distro | None:
+def detect_host(
+    os_release: Path = Path("/etc/os-release"),
+    fallback: Path = Path("/usr/lib/os-release"),
+) -> Distro | None:
     """Best-effort guess of the running distro, for the wizard's default target."""
-    try:
-        text = os_release.read_text("utf-8")
-    except OSError:
-        return None
+    for candidate in (os_release, fallback):
+        try:
+            text = candidate.read_text("utf-8")
+        except OSError:
+            continue
+        return _match_os_release(_parse_os_release(text))
+    return None
+
+
+def _parse_os_release(text: str) -> dict[str, str]:
     fields: dict[str, str] = {}
     for line in text.splitlines():
-        if "=" in line:
-            k, _, v = line.partition("=")
-            fields[k.strip()] = v.strip().strip('"')
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, _, v = line.partition("=")
+        v = v.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+            v = v[1:-1]
+        fields[k.strip()] = v
+    return fields
+
+
+def _match_os_release(fields: dict[str, str]) -> Distro | None:
+    data = _data()
+    known = data["distros"]
+    aliases = data["host_aliases"]
     ident = fields.get("ID", "")
-    version = fields.get("VERSION_ID", "")
     like = fields.get("ID_LIKE", "").split()
-    candidates = [f"{ident}:{version}", f"{ident}:{version.split('.')[0]}"]
-    aliases = {"rocky": "rhel", "almalinux": "rhel", "centos": "rhel", "linuxmint": "mint"}
-    if ident in aliases:
-        candidates.append(f"{aliases[ident]}:{version.split('.')[0]}")
-    for key in candidates:
-        if key in _data()["distros"]:
-            return get(key)
-    family_default = {
-        "arch": "arch:rolling",
-        "manjaro": "arch:rolling",
-        "endeavouros": "arch:rolling",
-        "cachyos": "arch:rolling",
-        "opensuse-tumbleweed": "opensuse:tumbleweed",
-    }
+    version = fields.get("VERSION_ID", "")
+    nums = version.split(".")
+    versions = [version, ".".join(nums[:2]), nums[0]] if version else []
+
+    def by_version(names: list[str]) -> Distro | None:
+        for name in names:
+            for v in versions:
+                if name and f"{name}:{v}" in known:
+                    return get(f"{name}:{v}")
+        return None
+
+    # strongest evidence first: the distro itself, its declared base, then relatives
+    found = by_version([ident, aliases.get(ident, "")])
+    if found:
+        return found
+    platform = fields.get("PLATFORM_ID", "")  # "platform:el9" on RHEL rebuilds
+    if platform.startswith("platform:el") and f"rhel:{platform[11:]}" in known:
+        return get(f"rhel:{platform[11:]}")
+    codename = fields.get("UBUNTU_CODENAME", "")
+    if codename:
+        for key, entry in known.items():
+            if entry.get("codename") == codename:
+                return get(key)
+    found = by_version(like)
+    if found:
+        return found
     for name in (ident, *like):
-        if name in family_default:
-            return get(family_default[name])
+        if name in data["family_fallbacks"]:
+            return get(data["family_fallbacks"][name])
     return None

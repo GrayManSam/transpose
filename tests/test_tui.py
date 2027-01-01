@@ -812,7 +812,7 @@ def test_package_rows(sample_package: Package, pkg_file: Path) -> None:
     assert rows["Version"] == "1.2.3-1"
     assert rows["Scripts"] != "none"
     assert rows["Files"] == "3 files, 6 folders, 1 link; 1 marked as config"
-    assert rows["Size"].startswith("45 bytes installed")
+    assert rows["Size"].startswith(f"{flow.human_size(sample_package.installed_size())} installed")
 
 
 def test_human_size() -> None:
@@ -896,7 +896,7 @@ class Gate:
 
 @pytest.fixture
 def slow_payload(monkeypatch: pytest.MonkeyPatch) -> Gate:
-    """The tarball writer stops after the metadata, before the payload: a half-written file."""
+    """The tarball writer stops after the metadata, before the payload."""
     from transpose.formats import tarball
 
     gate = Gate()
@@ -987,22 +987,48 @@ def test_a_failed_write_leaves_no_half_written_file(
         await settle(pilot)
         assert isinstance(app.screen, ReportScreen)
         shown = text(app)
-        assert "ERROR" in shown and "The half-written file was removed." in shown
+        assert "ERROR" in shown and "No file was written." in shown
         assert not app.screen.query_one("#write", Button).disabled
 
     drive(app, body)
     assert not (out_dir / OUT_NAME).exists()
+    assert not list(out_dir.glob(".transpose-*"))  # Plan.write's temp folder is gone too
 
 
-def test_remove_partial_keeps_an_untouched_existing_file(tmp_path: Path) -> None:
-    kept = tmp_path / "kept"
-    kept.write_text("keep me")
-    assert not flow.remove_partial(flow.mark_output(kept))
-    assert kept.read_text() == "keep me"
-    new = tmp_path / "new"
-    mark = flow.mark_output(new)
-    new.write_text("half")
-    assert flow.remove_partial(mark) and not new.exists()
+def test_quit_during_a_write_that_fails_shows_the_error_and_stays(
+    pkg_dir: Path, pkg_file: Path, out_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Quit was asked for after the write; the write failed, so the person must
+    see why and must not be left thinking the package was saved."""
+    from transpose.formats import tarball
+
+    gate = Gate()
+
+    def held_then_broken(*args: Any, **kwargs: Any) -> None:
+        gate.hold()
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(tarball, "add_payload", held_then_broken)
+    app = make_app(pkg_dir, out_dir)
+
+    async def body(pilot: Pilot[int]) -> None:
+        await to_report(pilot, pkg_file)
+        await pilot.press("w")
+        await gate.wait_reached(pilot)
+        await pilot.press("ctrl+q")
+        await pilot.pause()
+        assert "quitting when this is done" in text(app)
+        gate.go.set()
+        await settle(pilot)
+        assert app.return_code is None  # still running, not a silent exit 0
+        assert isinstance(app.screen, ReportScreen)
+        shown = text(app)
+        assert "No space left on device" in shown and "No file was written." in shown
+        assert "quitting when this is done" not in shown
+        assert not app.screen.query_one("#write", Button).disabled
+
+    drive(app, body)
+    assert not (out_dir / OUT_NAME).exists()
 
 
 def test_pressing_enter_twice_on_a_target_checks_once(

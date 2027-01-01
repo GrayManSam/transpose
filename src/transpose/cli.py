@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -112,6 +113,10 @@ def _cmd_convert(a: argparse.Namespace) -> int:
             if red and not a.force:
                 print("Not written: the report is red. Use --force to write anyway.")
                 return EXIT_RED
+        elif plan.package.notes:  # no distro report (e.g. --to tarball): show the notes
+            print("Notes:")
+            for note in plan.package.notes:
+                print(f"  - {note}")
         out = plan.write(a.out, keep_scripts=not a.no_scripts)
         print(f"Wrote {out}")
     return EXIT_OK
@@ -154,7 +159,9 @@ def _cmd_targets() -> int:
 def _cmd_wizard() -> int:
     try:
         from .tui.app import run
-    except ImportError:
+    except ImportError as e:
+        if not (e.name or "").startswith("textual"):
+            raise
         print("The wizard needs Textual: pip install 'transpose-pkg[tui]'", file=sys.stderr)
         return EXIT_ERROR
     return run()
@@ -177,6 +184,16 @@ def main(argv: list[str] | None = None) -> int:
     except BrokenPipeError:  # output piped into head/less that closed early
         sys.stderr.close()
         return EXIT_OK
+    except Exception as e:  # last resort: a message, never a traceback
+        if os.environ.get("TRANSPOSE_DEBUG"):
+            raise
+        kind = "" if isinstance(e, OSError | ValueError) else f"{type(e).__name__}: "
+        print(
+            f"transpose: unexpected error: {kind}{e} (TRANSPOSE_DEBUG=1 shows details; "
+            "please report it at https://github.com/GrayManSam/transpose/issues)",
+            file=sys.stderr,
+        )
+        return EXIT_ERROR
     return EXIT_ERROR
 
 

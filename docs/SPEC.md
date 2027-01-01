@@ -46,6 +46,13 @@ distro, plus an honest traffic-light report of whether it will install and run.
 - `formats/base.py` — `Reader.sniff/read`, `Writer.file_name/write`, `WriteOptions`.
 - `formats/__init__.py` — registry; a module `formats/<name>.py` exposing `READER`/`WRITER` is found automatically.
 - `formats/_tar.py` — the only place tar members are staged (`stage_members`) or built (`add_payload`).
+  Untrusted tars are opened with `open_tar_limited()` (any compression, streamed, hard cap on
+  decompressed bytes including PAX headers); staged files are read back with `open_staged()`
+  (no symlink following). Package identity is checked with `safety.check_identity()` before any
+  name reaches a path, and readers must never rename or delete through an archive-controlled path.
+  Free text that writers embed in control files or spec files must be escaped for that format
+  (deb: continuation lines; rpm: `%` → `%%`, never raw into `%(...)`), even though the model
+  already refuses line breaks and control characters in dependency names and one-line fields.
 - `safety.py` — path normalisation, escape checks, device-node refusal, extraction budget.
 - `distros.py` + `data/distros.json` — target profiles, arch naming, host detection.
 - `deps/__init__.py` — `map_relations(pkg, target) -> list[MappingResult]` (U4 implements).
@@ -131,8 +138,22 @@ Acceptance:
    (`sudo apt install ./x.deb`, `sudo dnf install ./x.rpm`, `sudo zypper install ./x.rpm`,
    `sudo pacman -U x.pkg.tar.zst`, `sudo apk add --allow-untrusted x.apk`,
    `tar xf … && sudo ./install.sh`). Nothing is ever installed by the wizard.
+   The tarball's install.sh records what it installed in `PREFIX/var/lib/transpose/<id>.files`
+   (owned by the installing user; config files with a SHA-256 so edits survive); uninstall.sh
+   trusts only that record, never files in the unpacked bundle, and both scripts refuse paths
+   whose folders resolve outside PREFIX. Shell scripts cannot rule out a race with someone who
+   can write inside PREFIX during the install; extract and install as the same trusted user.
 7. Matches the First Chair / Boxseat family look (calm dark theme, same key hints).
 8. Pilot tests drive the whole flow with the tarball format and the error paths.
+
+## 6b. When transpose cannot fix it (AI help) — owner decision 2027-01-01
+
+A RED report means repackaging alone cannot make the software run (glibc too new, glibc vs musl,
+wrong CPU, ...). For every RED result transpose writes `<name>-<version>.fix-for-<target>.md`
+next to the output (`transpose.aihelp`): a self-contained prompt with the package facts, the
+target, every RED and YELLOW finding and safe-work rules, and tells the user they can paste it
+into an AI coding assistant or run `claude "$(cat FILE)"`. transpose never calls an AI service
+itself. Wiring: CLI `convert` (after integration), wizard Report/Done screens (U5 follow-up).
 
 ## 7. Integration and QA (after all units merge)
 

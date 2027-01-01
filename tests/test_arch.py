@@ -510,7 +510,11 @@ def _host_targets(tmp_path: Path) -> list[str]:
 
 
 @pytest.mark.parametrize("with_mtree", [False, True])
-def test_file_then_symlink_at_same_path_is_refused(tmp_path: Path, with_mtree: bool) -> None:
+def test_file_then_symlink_at_same_path_keeps_only_the_symlink(
+    tmp_path: Path, with_mtree: bool
+) -> None:
+    """Core staging lets the last member win, as tar does. The stale file entry
+    must not survive in the manifest, and no host bytes may reach the output."""
     content = b"hello\n"
     digest = hashlib.sha256(content).hexdigest()
     mtree = gzip.compress(
@@ -519,8 +523,34 @@ def test_file_then_symlink_at_same_path_is_refused(tmp_path: Path, with_mtree: b
     for i, target in enumerate(_host_targets(tmp_path)):
         head = [_file(".MTREE", mtree)] if with_mtree else []
         src = _hostile(tmp_path, [*head, _file("usr/x", content), _symlink("usr/x", target)])
-        with pytest.raises(UnsafePackageError, match="more than once"):
-            READER.read(src, tmp_path / f"stage{i}" / "root")
+        pkg = READER.read(src, tmp_path / f"stage{i}" / "root")
+        assert [(f.path, f.kind, f.link_target) for f in pkg.files if f.path == "/usr/x"] == [
+            ("/usr/x", FileKind.SYMLINK, target)
+        ]
+        out = WRITER.write(pkg, WriteOptions(out_dir=tmp_path / f"out{i}"))
+        members = _members(out)
+        assert members["usr/x"] is None  # written as a symlink, not as content
+        assert all(b"HOST-SECRET" not in (data or b"") for data in members.values())
+
+
+def test_hard_link_over_a_symlink_never_writes_outside_staging(tmp_path: Path) -> None:
+    """A symlink to a host file, then a hard link at the same path: staging must
+    replace the symlink, never copy through it (core regression guard)."""
+    victim = tmp_path / "host" / "victim.txt"
+    victim.parent.mkdir()
+    victim.write_bytes(b"original\n")
+    victim.chmod(0o600)
+    link = tarfile.TarInfo("usr/x")
+    link.type = tarfile.LNKTYPE
+    link.linkname = "usr/y"
+    src = _hostile(
+        tmp_path,
+        [_file("usr/y", b"ATTACKER-WROTE-THIS\n"), _symlink("usr/x", str(victim)), (link, None)],
+    )
+    pkg = READER.read(src, tmp_path / "stage" / "root")
+    assert victim.read_bytes() == b"original\n"
+    assert victim.stat().st_mode & 0o777 == 0o600
+    assert {f.path: f.kind for f in pkg.files}["/usr/x"] is FileKind.HARDLINK
 
 
 def test_directory_listed_twice_is_kept_once(tmp_path: Path) -> None:

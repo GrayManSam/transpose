@@ -464,7 +464,11 @@ def _link(name: str, target: str) -> tarfile.TarInfo:
 
 
 @pytest.mark.parametrize("with_sha1", [False, True])
-def test_file_then_symlink_at_same_path_is_refused(tmp_path: Path, with_sha1: bool) -> None:
+def test_file_then_symlink_at_same_path_keeps_only_the_symlink(
+    tmp_path: Path, with_sha1: bool
+) -> None:
+    """Last member wins (core staging); the stale file header's SHA1 is not
+    checked against the symlink now on disk, and no host bytes are read."""
     secret = tmp_path / "host" / "secret"
     secret.parent.mkdir()
     secret.write_bytes(b"HOST-SECRET\n")
@@ -478,8 +482,24 @@ def test_file_then_symlink_at_same_path_is_refused(tmp_path: Path, with_sha1: bo
             digest = hashlib.sha1(content, usedforsecurity=False).hexdigest()
             ti.pax_headers = {CHECKSUM_KEY: digest}
         src = _make_apk(tmp_path, [(ti, content), (_link("usr/x", target), b"")])
-        with pytest.raises(UnsafePackageError, match="more than once"):
-            READER.read(src, tmp_path / f"stage{i}" / "root")
+        pkg = READER.read(src, tmp_path / f"stage{i}" / "root")
+        assert [(f.path, f.kind, f.link_target) for f in pkg.files if f.path == "/usr/x"] == [
+            ("/usr/x", FileKind.SYMLINK, target)
+        ]
+        out = WRITER.write(pkg, WriteOptions(out_dir=tmp_path / f"out{i}"))
+        assert b"HOST-SECRET" not in gzip.decompress(out.read_bytes())
+
+
+def test_last_member_checksum_is_the_one_checked(tmp_path: Path) -> None:
+    """A repeated path is verified against its last header, the one staged."""
+    first, last = b"old\n", b"new\n"
+    a = _member("usr/x", first)
+    a.pax_headers = {CHECKSUM_KEY: hashlib.sha1(first, usedforsecurity=False).hexdigest()}
+    b = _member("usr/x", last)
+    b.pax_headers = {CHECKSUM_KEY: "0" * 40}
+    src = _make_apk(tmp_path, [(a, first), (b, last)])
+    with pytest.raises(UnsafePackageError, match="SHA1"):
+        READER.read(src, tmp_path / "stage" / "root")
 
 
 def test_large_payload_is_streamed(tmp_path: Path) -> None:

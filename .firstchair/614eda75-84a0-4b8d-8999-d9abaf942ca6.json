@@ -1,0 +1,345 @@
+{
+  "schema_version": 2,
+  "run_id": "614eda75-84a0-4b8d-8999-d9abaf942ca6",
+  "pattern": "critique",
+  "task": "You are reviewing the open-source project \"transpose\" in this workspace: a Linux package converter (rpm/deb/Arch/Alpine/tarball). Read AGENTS.md and docs/SPEC.md (sections 1-5 and 6b), then review ONLY these files on the current branch:\nsrc/transpose/model.py, safety.py, distros.py, convert.py, cli.py, compat.py, aihelp.py, deps/__init__.py, formats/__init__.py, formats/base.py, formats/_tar.py, formats/tarball.py, src/transpose/data/distros.json, tests/*.py, .github/workflows/*.yml, scripts/*.\n\nFind REAL defects, most important first:\n1. Safety against hostile packages: path traversal, symlink/hardlink tricks (including a symlink replacing an already-staged directory, or a hardlink to a symlink), absolute symlink targets followed during staging, device nodes, tar bombs and entry counts, PAX/GNU long-name tricks, setuid bits, files left behind on error, TOCTOU.\n2. Correctness: tarball round trip losing data (modes, ownership, empty dirs, hardlinks, config flags, epoch), install.sh/uninstall.sh bugs (spaces in paths, PREFIX handling, symlinks, running as non-root), manifest parsing of hostile JSON, distro detection edge cases, arch mapping, version/epoch formatting, exit codes.\n3. Type/contract issues and anything the tests claim but do not prove.\n4. CI/release workflow mistakes.\n\nFor each finding give: severity (blocker/serious/moderate/minor), file:line, a concrete reproduction (input and what happens), and the fix. Do not edit any files. Do not report style nits. If something is fine, do not list it.\n",
+  "provider": "codex",
+  "status": "failed",
+  "stage": "draft",
+  "stage_outputs": {},
+  "usage": {
+    "provenance": "unknown",
+    "input_tokens": null,
+    "output_tokens": null
+  },
+  "session": "s-58b712f44c1c",
+  "rotation": {
+    "window_seconds": 18000.0,
+    "token_limit": null,
+    "call_limit": null,
+    "cooldown_seconds": 3600.0,
+    "switch_percent": 90,
+    "quota_max_age": 120.0,
+    "costly_quota_max_age": 900.0
+  },
+  "selection": [
+    {
+      "stage": "draft",
+      "account": "codex",
+      "candidates": [
+        {
+          "account": "codex",
+          "status": "ready",
+          "used_percent": 0,
+          "usage_source": "provider",
+          "reading_age_seconds": 1762077,
+          "resets_in_seconds": null,
+          "tokens": 0,
+          "calls": 0,
+          "unmeasured_calls": 0,
+          "cooldown_seconds": 0,
+          "last_used": null,
+          "last_error": null,
+          "rank": 1
+        },
+        {
+          "account": "grok",
+          "status": "ready",
+          "used_percent": null,
+          "usage_source": "counted",
+          "reading_age_seconds": null,
+          "resets_in_seconds": null,
+          "tokens": 0,
+          "calls": 0,
+          "unmeasured_calls": 0,
+          "cooldown_seconds": 0,
+          "last_used": null,
+          "last_error": null,
+          "rank": 10
+        },
+        {
+          "account": "agy",
+          "status": "ready",
+          "used_percent": 0,
+          "usage_source": "provider",
+          "reading_age_seconds": 1762059,
+          "resets_in_seconds": null,
+          "tokens": 0,
+          "calls": 0,
+          "unmeasured_calls": 0,
+          "cooldown_seconds": 0,
+          "last_used": null,
+          "last_error": null,
+          "rank": 6
+        },
+        {
+          "account": "codex:charles-county",
+          "status": "ready",
+          "used_percent": 0,
+          "usage_source": "provider",
+          "reading_age_seconds": 1741732,
+          "resets_in_seconds": null,
+          "tokens": 0,
+          "calls": 0,
+          "unmeasured_calls": 0,
+          "cooldown_seconds": 0,
+          "last_used": null,
+          "last_error": null,
+          "rank": 2
+        },
+        {
+          "account": "codex:hello-county",
+          "status": "ready",
+          "used_percent": 0,
+          "usage_source": "provider",
+          "reading_age_seconds": 3,
+          "resets_in_seconds": null,
+          "tokens": 0,
+          "calls": 0,
+          "unmeasured_calls": 0,
+          "cooldown_seconds": 0,
+          "last_used": null,
+          "last_error": null,
+          "rank": 3
+        },
+        {
+          "account": "codex:hello-personal",
+          "status": "exhausted",
+          "used_percent": 100,
+          "usage_source": "provider",
+          "reading_age_seconds": 2,
+          "resets_in_seconds": 537958,
+          "tokens": 0,
+          "calls": 0,
+          "unmeasured_calls": 0,
+          "cooldown_seconds": 0,
+          "last_used": null,
+          "last_error": null
+        },
+        {
+          "account": "codex:personal",
+          "status": "ready",
+          "used_percent": 0,
+          "usage_source": "provider",
+          "reading_age_seconds": 2386973,
+          "resets_in_seconds": null,
+          "tokens": 0,
+          "calls": 0,
+          "unmeasured_calls": 0,
+          "cooldown_seconds": 0,
+          "last_used": null,
+          "last_error": null,
+          "rank": 4
+        },
+        {
+          "account": "codex:samuel-county",
+          "status": "ready",
+          "used_percent": 0,
+          "usage_source": "provider",
+          "reading_age_seconds": 0,
+          "resets_in_seconds": null,
+          "tokens": 0,
+          "calls": 0,
+          "unmeasured_calls": 0,
+          "cooldown_seconds": 0,
+          "last_used": null,
+          "last_error": null,
+          "rank": 5
+        },
+        {
+          "account": "grok:freemyid",
+          "status": "ready",
+          "used_percent": null,
+          "usage_source": "counted",
+          "reading_age_seconds": null,
+          "resets_in_seconds": null,
+          "tokens": 0,
+          "calls": 0,
+          "unmeasured_calls": 0,
+          "cooldown_seconds": 0,
+          "last_used": null,
+          "last_error": null,
+          "rank": 11
+        },
+        {
+          "account": "grok:main",
+          "status": "ready",
+          "used_percent": 0,
+          "usage_source": "provider",
+          "reading_age_seconds": 1875379,
+          "resets_in_seconds": null,
+          "tokens": 0,
+          "calls": 0,
+          "unmeasured_calls": 0,
+          "cooldown_seconds": 0,
+          "last_used": null,
+          "last_error": null,
+          "rank": 7
+        },
+        {
+          "account": "agy:freemyidusa",
+          "status": "ready",
+          "used_percent": null,
+          "usage_source": "counted",
+          "reading_age_seconds": null,
+          "resets_in_seconds": null,
+          "tokens": 0,
+          "calls": 0,
+          "unmeasured_calls": 0,
+          "cooldown_seconds": 0,
+          "last_used": null,
+          "last_error": null,
+          "rank": 12
+        },
+        {
+          "account": "agy:scharles",
+          "status": "ready",
+          "used_percent": 0,
+          "usage_source": "provider",
+          "reading_age_seconds": 1763356,
+          "resets_in_seconds": null,
+          "tokens": 0,
+          "calls": 0,
+          "unmeasured_calls": 0,
+          "cooldown_seconds": 0,
+          "last_used": null,
+          "last_error": null,
+          "rank": 8
+        },
+        {
+          "account": "agy:sparco",
+          "status": "ready",
+          "used_percent": null,
+          "usage_source": "counted",
+          "reading_age_seconds": null,
+          "resets_in_seconds": null,
+          "tokens": 0,
+          "calls": 0,
+          "unmeasured_calls": 0,
+          "cooldown_seconds": 0,
+          "last_used": null,
+          "last_error": null,
+          "rank": 13
+        },
+        {
+          "account": "agy:sparcoreak",
+          "status": "ready",
+          "used_percent": null,
+          "usage_source": "counted",
+          "reading_age_seconds": null,
+          "resets_in_seconds": null,
+          "tokens": 0,
+          "calls": 0,
+          "unmeasured_calls": 0,
+          "cooldown_seconds": 0,
+          "last_used": null,
+          "last_error": null,
+          "rank": 14
+        },
+        {
+          "account": "agy:vaelix-ot",
+          "status": "ready",
+          "used_percent": 0,
+          "usage_source": "provider",
+          "reading_age_seconds": 1860023,
+          "resets_in_seconds": null,
+          "tokens": 0,
+          "calls": 0,
+          "unmeasured_calls": 0,
+          "cooldown_seconds": 0,
+          "last_used": null,
+          "last_error": null,
+          "rank": 9
+        }
+      ]
+    }
+  ],
+  "stages": {},
+  "roster": [
+    {
+      "provider": "codex",
+      "profile": null,
+      "roles": [
+        "lead"
+      ]
+    },
+    {
+      "provider": "grok",
+      "profile": null,
+      "roles": [
+        "critic-1"
+      ]
+    },
+    {
+      "provider": "agy",
+      "profile": null,
+      "roles": [
+        "critic-2"
+      ]
+    },
+    {
+      "provider": "codex",
+      "profile": "charles-county",
+      "roles": []
+    },
+    {
+      "provider": "codex",
+      "profile": "hello-county",
+      "roles": []
+    },
+    {
+      "provider": "codex",
+      "profile": "hello-personal",
+      "roles": []
+    },
+    {
+      "provider": "codex",
+      "profile": "personal",
+      "roles": []
+    },
+    {
+      "provider": "codex",
+      "profile": "samuel-county",
+      "roles": []
+    },
+    {
+      "provider": "grok",
+      "profile": "freemyid",
+      "roles": []
+    },
+    {
+      "provider": "grok",
+      "profile": "main",
+      "roles": []
+    },
+    {
+      "provider": "agy",
+      "profile": "freemyidusa",
+      "roles": []
+    },
+    {
+      "provider": "agy",
+      "profile": "scharles",
+      "roles": []
+    },
+    {
+      "provider": "agy",
+      "profile": "sparco",
+      "roles": []
+    },
+    {
+      "provider": "agy",
+      "profile": "sparcoreak",
+      "roles": []
+    },
+    {
+      "provider": "agy",
+      "profile": "vaelix-ot",
+      "roles": []
+    }
+  ],
+  "exhausted": [],
+  "attempted": 1,
+  "workspace": "/home/geekedsilicon/Documents/CODE/transpose",
+  "error": "provider_exit"
+}
