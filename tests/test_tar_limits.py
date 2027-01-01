@@ -1,4 +1,5 @@
-"""Extended tar headers are bounded before tarfile reads them into memory."""
+"""Tar input limits: extended headers bounded before tarfile reads them, special
+members refused wherever they appear."""
 
 from __future__ import annotations
 
@@ -9,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from transpose.formats._tar import EXT_HEADER_MAX, NAME_MAX, open_tar_limited
+from transpose.formats._tar import EXT_HEADER_MAX, NAME_MAX, open_tar_limited, stage_members
 from transpose.formats.tarball import READER as TARBALL_READER
 from transpose.model import TransposeError, UnsafePackageError
 
@@ -60,3 +61,17 @@ def test_longname_bomb_through_a_reader(tmp_path: Path) -> None:
     src.write_bytes(_tar_gz("a" * (8 * 1024**2), tarfile.GNU_FORMAT))
     with pytest.raises(TransposeError):
         TARBALL_READER.read(src, tmp_path / "stage" / "root")
+
+
+def test_device_node_is_refused_even_when_skipped(tmp_path: Path) -> None:
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as tar:
+        dev = tarfile.TarInfo("./dev-null")
+        dev.type = tarfile.CHRTYPE
+        tar.addfile(dev)
+    raw.seek(0)
+    with (
+        tarfile.open(fileobj=raw, mode="r|") as tar,
+        pytest.raises(UnsafePackageError),
+    ):
+        stage_members(tar, tmp_path / "root", skip=lambda _p: True)

@@ -311,6 +311,8 @@ def stage_members(
         ipath = safety.normalize_member(m.name)
         if ipath == "/":
             continue
+        # a device node is refused even where the member would only be diverted
+        safety.refuse_special(ipath, _tar_mode(m))
         if skip(ipath):
             if m.size > max_meta:
                 raise UnsafePackageError(f"{ipath} is {m.size} bytes; metadata limit is {max_meta}")
@@ -318,7 +320,6 @@ def stage_members(
                 fh = tar.extractfile(m) if m.isfile() else None
                 on_skipped(ipath, m, fh.read() if fh is not None else None)
             continue
-        safety.refuse_special(ipath, _tar_mode(m))
         dest = safety.staged_path(root, ipath)
         try:
             dest.parent.mkdir(parents=True, exist_ok=True)
