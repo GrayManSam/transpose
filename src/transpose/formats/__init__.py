@@ -30,9 +30,12 @@ _MODULES: dict[Format, str] = {
 
 
 def _module_attr(fmt: Format, attr: str) -> object | None:
+    name = f"{__name__}.{_MODULES[fmt]}"
     try:
-        mod = importlib.import_module(f"{__name__}.{_MODULES[fmt]}")
-    except ModuleNotFoundError:
+        mod = importlib.import_module(name)
+    except ModuleNotFoundError as e:
+        if e.name != name:  # the format exists but something it imports is missing
+            raise
         return None
     return getattr(mod, attr, None)
 

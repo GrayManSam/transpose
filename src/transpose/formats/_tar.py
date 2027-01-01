@@ -4,14 +4,17 @@ use it, so path-safety lives in exactly one place."""
 
 from __future__ import annotations
 
+import bz2
+import gzip
 import io
+import lzma
 import os
 import shutil
 import stat
 import tarfile
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import IO
+from typing import IO, Protocol
 
 from .. import safety
 from ..model import FileEntry, FileKind, Package, TransposeError, UnsafePackageError
@@ -68,6 +71,54 @@ def open_tar_stream(fileobj: IO[bytes]) -> tarfile.TarFile:
     return tarfile.open(fileobj=fileobj, mode="r:*")
 
 
+class ByteSource(Protocol):
+    def read(self, size: int = -1, /) -> bytes: ...
+
+
+class _LimitedReader(io.RawIOBase):
+    """Counts decompressed bytes and refuses to go past ``limit``. Wrapping
+    the stream (not the members) also bounds PAX/GNU extended headers, which
+    tarfile parses before any per-entry budget can look at them."""
+
+    def __init__(self, inner: ByteSource, limit: int) -> None:
+        self.inner, self.limit, self.seen = inner, limit, 0
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buf: bytearray | memoryview) -> int:  # type: ignore[override]
+        data = self.inner.read(len(buf))
+        self.seen += len(data)
+        if self.seen > self.limit:
+            raise UnsafePackageError(f"decompresses to more than {self.limit} bytes; refusing")
+        buf[: len(data)] = data
+        return len(data)
+
+
+def decompressed(fileobj: IO[bytes]) -> ByteSource:
+    """A stream of the decompressed bytes of gzip, xz, bzip2, zstd or plain data."""
+    head = fileobj.read(6)
+    fileobj.seek(0)
+    if head.startswith(b"\x1f\x8b"):
+        return gzip.GzipFile(fileobj=fileobj, mode="rb")
+    if head.startswith(b"\xfd7zXZ\x00"):
+        return lzma.LZMAFile(fileobj, mode="rb")
+    if head.startswith(b"BZh"):
+        return bz2.BZ2File(fileobj, mode="rb")
+    if head.startswith(ZSTD_MAGIC):
+        return zstd_open(fileobj)
+    return fileobj
+
+
+def open_tar_limited(
+    fileobj: IO[bytes], max_bytes: int = safety.DEFAULT_MAX_TOTAL + 64 * 1024**2
+) -> tarfile.TarFile:
+    """Open any-compression tar as a *stream* (members in order) with a hard
+    cap on decompressed bytes. Prefer this for untrusted input."""
+    stream = io.BufferedReader(_LimitedReader(decompressed(fileobj), max_bytes))
+    return tarfile.open(fileobj=stream, mode="r|")
+
+
 # ── staging ──────────────────────────────────────────────────────────────────
 
 MemberFilter = Callable[[str], bool]
@@ -80,22 +131,26 @@ def stage_members(
     skip: MemberFilter = lambda _p: False,
     budget: safety.ExtractBudget | None = None,
     on_skipped: Callable[[str, tarfile.TarInfo, bytes | None], None] | None = None,
+    max_meta: int = 16 * 1024**2,
 ) -> list[FileEntry]:
     """Extract every member of ``tar`` under ``root`` safely; return the manifest.
 
     ``skip(install_path)`` lets a reader divert metadata members (``.PKGINFO``,
     ``.INSTALL``) to ``on_skipped`` instead of the payload. Works on streamed
-    tars (``r|``) because members are read in order.
+    tars (``r|``) because members are read in order. Skipped members larger
+    than ``max_meta`` bytes are refused before they are read into memory.
     """
     budget = budget or safety.ExtractBudget()
     root.mkdir(parents=True, exist_ok=True)
     entries: dict[str, FileEntry] = {}  # later members replace earlier ones, as in tar
     for m in tar:
+        budget.take(m.size)  # every entry counts, including ones we then ignore
         ipath = safety.normalize_member(m.name)
         if ipath == "/":
             continue
-        budget.take(m.size)
         if skip(ipath):
+            if m.size > max_meta:
+                raise UnsafePackageError(f"{ipath} is {m.size} bytes; metadata limit is {max_meta}")
             if on_skipped is not None:
                 fh = tar.extractfile(m) if m.isfile() else None
                 on_skipped(ipath, m, fh.read() if fh is not None else None)
@@ -103,7 +158,7 @@ def stage_members(
         safety.refuse_special(ipath, _tar_mode(m))
         dest = safety.staged_path(root, ipath)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        entries[ipath] = _stage_one(tar, m, ipath, root, dest)
+        entries[ipath] = _stage_one(tar, m, ipath, root, dest, budget)
     return list(entries.values())
 
 
@@ -122,7 +177,12 @@ def _clear_for_non_dir(ipath: str, dest: Path) -> None:
 
 
 def _stage_one(
-    tar: tarfile.TarFile, m: tarfile.TarInfo, ipath: str, root: Path, dest: Path
+    tar: tarfile.TarFile,
+    m: tarfile.TarInfo,
+    ipath: str,
+    root: Path,
+    dest: Path,
+    budget: safety.ExtractBudget,
 ) -> FileEntry:
     if m.isdir():
         if dest.is_symlink() or (dest.exists() and not dest.is_dir()):
@@ -139,6 +199,7 @@ def _stage_one(
         src = safety.staged_path(root, target)
         if src.is_symlink() or not src.is_file():
             raise UnsafePackageError(f"hard link {ipath!r} points at missing {target!r}")
+        budget.charge(src.stat().st_size)  # the copy is real bytes on disk
         _clear_for_non_dir(ipath, dest)
         shutil.copyfile(src, dest, follow_symlinks=False)
         dest.chmod(safety.safe_mode(m.mode))
@@ -184,8 +245,10 @@ def _tar_mode(m: tarfile.TarInfo) -> int:
 def _info(entry: FileEntry, arcname: str, mtime: int) -> tarfile.TarInfo:
     ti = tarfile.TarInfo(arcname)
     ti.mode = entry.mode
-    ti.uname, ti.gname = entry.owner, entry.group
-    ti.uid = ti.gid = 0  # numeric ids are distro-specific; names are authoritative
+    # Names are authoritative (ids differ between distros); an owner recorded
+    # only as a number keeps that number and no name.
+    ti.uname, ti.uid = ("", int(entry.owner)) if entry.owner.isdigit() else (entry.owner, 0)
+    ti.gname, ti.gid = ("", int(entry.group)) if entry.group.isdigit() else (entry.group, 0)
     ti.mtime = entry.mtime or mtime
     return ti
 

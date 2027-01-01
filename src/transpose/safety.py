@@ -89,10 +89,15 @@ class ExtractBudget:
     entries: int = 0
 
     def take(self, size: int) -> None:
+        """Count one archive entry of ``size`` bytes."""
         self.entries += 1
-        self.total += max(size, 0)
         if self.entries > self.max_entries:
             raise UnsafePackageError(f"more than {self.max_entries} entries; refusing")
+        self.charge(size)
+
+    def charge(self, size: int) -> None:
+        """Count bytes written to disk that no entry header declared (hard-link copies)."""
+        self.total += max(size, 0)
         if self.total > self.max_total:
             raise UnsafePackageError(f"unpacks to more than {self.max_total} bytes; refusing")
 

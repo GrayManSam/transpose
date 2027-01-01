@@ -11,16 +11,25 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def main() -> int:
-    distros = json.loads((ROOT / "src/transpose/data/distros.json").read_text())["distros"]
+    data = json.loads((ROOT / "src/transpose/data/distros.json").read_text())
+    distros, families = data["distros"], data["families"]
     images = json.loads((ROOT / "scripts/distro-images.json").read_text())
     missing = sorted(set(distros) - set(images))
     if missing:
         print(f"no image entry for: {', '.join(missing)}", file=sys.stderr)
         return 1
+    missing_image = sorted(k for k in distros if not images[k])
+    if missing_image:
+        print(f"no image to verify: {', '.join(missing_image)}", file=sys.stderr)
+        return 1
     rows = [
-        {"key": key, "image": images[key], "glibc": entry["glibc"] or ""}
+        {
+            "key": key,
+            "image": images[key],
+            "libc": families[entry["family"]]["libc"],
+            "glibc": entry["glibc"] or "",
+        }
         for key, entry in distros.items()
-        if images[key]
     ]
     print(json.dumps({"include": rows}))
     return 0

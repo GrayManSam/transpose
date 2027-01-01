@@ -46,6 +46,10 @@ distro, plus an honest traffic-light report of whether it will install and run.
 - `formats/base.py` — `Reader.sniff/read`, `Writer.file_name/write`, `WriteOptions`.
 - `formats/__init__.py` — registry; a module `formats/<name>.py` exposing `READER`/`WRITER` is found automatically.
 - `formats/_tar.py` — the only place tar members are staged (`stage_members`) or built (`add_payload`).
+  Untrusted tars are opened with `open_tar_limited()` (any compression, streamed, hard cap on
+  decompressed bytes including PAX headers); staged files are read back with `open_staged()`
+  (no symlink following). Package identity is checked with `safety.check_identity()` before any
+  name reaches a path, and readers must never rename or delete through an archive-controlled path.
 - `safety.py` — path normalisation, escape checks, device-node refusal, extraction budget.
 - `distros.py` + `data/distros.json` — target profiles, arch naming, host detection.
 - `deps/__init__.py` — `map_relations(pkg, target) -> list[MappingResult]` (U4 implements).

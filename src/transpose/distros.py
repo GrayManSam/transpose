@@ -98,9 +98,14 @@ def detect_host(os_release: Path = Path("/etc/os-release")) -> Distro | None:
         return None
     fields: dict[str, str] = {}
     for line in text.splitlines():
-        if "=" in line:
-            k, _, v = line.partition("=")
-            fields[k.strip()] = v.strip().strip('"')
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, _, v = line.partition("=")
+        v = v.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+            v = v[1:-1]
+        fields[k.strip()] = v
     ident = fields.get("ID", "")
     version = fields.get("VERSION_ID", "")
     like = fields.get("ID_LIKE", "").split()

@@ -40,9 +40,15 @@ class Plan:
         half-written package behind."""
         out_dir.mkdir(parents=True, exist_ok=True)
         writer = writer_for(self.target_format)
+        opts = WriteOptions(target=self.target, out_dir=out_dir, keep_scripts=keep_scripts)
+        planned = out_dir / writer.file_name(self.package, opts)
+        if planned.resolve() == self.source.resolve():
+            raise TransposeError(
+                f"the output {planned.name} would replace the input; choose another folder (-o)"
+            )
         tmp = Path(tempfile.mkdtemp(prefix=".transpose-", dir=out_dir))
         try:
-            opts = WriteOptions(target=self.target, out_dir=tmp, keep_scripts=keep_scripts)
+            opts.out_dir = tmp
             try:
                 built = writer.write(self.package, opts)
             except OSError as e:
@@ -101,6 +107,8 @@ def prepare(path: Path, to: str, *, work_dir: Path | None = None) -> Plan:
 
 def inspect(path: Path) -> Package:
     """Read metadata only (payload still staged, then removed)."""
+    if not path.is_file():
+        raise TransposeError(f"{path}: no such file")
     staging = Path(tempfile.mkdtemp(prefix="transpose-inspect-"))
     try:
         fmt = detect(path)

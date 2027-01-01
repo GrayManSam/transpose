@@ -26,5 +26,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           notes=$(awk -v v="## ${GITHUB_REF_NAME#v}" '$0==v{f=1;next} /^## /{f=0} f' CHANGELOG.md)
+          pre=""
+          case "${GITHUB_REF_NAME#v}" in *a*|*b*|*rc*|*dev*) pre="--prerelease" ;; esac
           gh release create "$GITHUB_REF_NAME" dist/* --title "transpose ${GITHUB_REF_NAME}" \
-            --notes "${notes:-See CHANGELOG.md}" --prerelease
+            --notes "${notes:-See CHANGELOG.md}" $pre

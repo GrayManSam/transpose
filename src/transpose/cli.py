@@ -98,7 +98,9 @@ def _cmd_targets() -> int:
 def _cmd_wizard() -> int:
     try:
         from .tui.app import run
-    except ImportError:
+    except ImportError as e:
+        if not (e.name or "").startswith("textual"):
+            raise
         print("The wizard needs Textual: pip install 'transpose-pkg[tui]'", file=sys.stderr)
         return EXIT_ERROR
     return run()

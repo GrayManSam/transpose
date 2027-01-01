@@ -27,7 +27,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from .. import safety
+from .. import distros, safety
 from ..model import (
     Dependency,
     FileEntry,
@@ -39,13 +39,14 @@ from ..model import (
     TransposeError,
     UnsafePackageError,
 )
-from ._tar import ZSTD_MAGIC, add_payload, bytes_member, open_tar_stream, stage_members
+from ._tar import ZSTD_MAGIC, add_payload, bytes_member, open_tar_limited, stage_members
 from .base import WriteOptions
 
 MANIFEST = "transpose.json"
 PAYLOAD = "payload"
 ATTRS = "attrs.txt"
 MAX_MANIFEST_BYTES = 64 * 1024**2
+SNIFF_BYTES = 64 * 1024**2
 
 INSTALL_SH = r"""#!/bin/sh
 # Made by transpose. Copies payload/ into PREFIX (default: /) and applies the
@@ -54,6 +55,7 @@ INSTALL_SH = r"""#!/bin/sh
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 prefix=${PREFIX:-/}
+case "$prefix" in /*) ;; *) prefix="$(pwd)/$prefix" ;; esac   # before any cd
 prefix=${prefix%/}
 root=0
 [ "$(id -u)" -eq 0 ] && root=1
@@ -62,7 +64,7 @@ if [ "$root" -eq 0 ] && [ -z "$prefix" ]; then
   exit 1
 fi
 list="$here/installed-files.txt"
-: > "$list"
+printf 'prefix %s\n' "${prefix:-/}" > "$list"
 cd "$here/payload"
 while read -r mode owner group path; do
   src=".$path"
@@ -86,19 +88,32 @@ echo "Installed into ${prefix:-/}. Remove with: $here/uninstall.sh"
 """
 
 UNINSTALL_SH = r"""#!/bin/sh
-# Removes what install.sh recorded: files first, then the directories it
-# created, deepest first, and only if they are empty.
+# Removes what install.sh recorded, from the prefix install.sh recorded:
+# files first, then the directories it created, deepest first, if empty.
+# Records that are not plain absolute paths are ignored.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-prefix=${PREFIX:-/}
-prefix=${prefix%/}
 list="$here/installed-files.txt"
 [ -f "$list" ] || { echo "nothing recorded in $list" >&2; exit 1; }
-grep '^f ' "$list" | cut -c3- | while IFS= read -r p; do rm -f -- "$prefix$p"; done
-grep '^d ' "$list" | cut -c3- | sort -r | while IFS= read -r p; do
-  rmdir -- "$prefix$p" 2>/dev/null || true
+prefix=$(sed -n 's/^prefix //p' "$list" | head -n 1)
+prefix=${prefix%/}
+safe() {
+  case "$1" in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  case "$1/" in
+    */../*|*/./*|*//*) return 1 ;;
+  esac
+  return 0
+}
+grep '^f ' "$list" | cut -c3- | while IFS= read -r p; do
+  if safe "$p"; then rm -f -- "$prefix$p"; fi
 done
-echo "Removed the files listed in $list."
+grep '^d ' "$list" | cut -c3- | sort -r | while IFS= read -r p; do
+  if safe "$p"; then rmdir -- "$prefix$p" 2>/dev/null || true; fi
+done
+echo "Removed the files listed in $list from ${prefix:-/}."
 """
 
 
@@ -109,7 +124,7 @@ class TarballReader:
         if not head.startswith(ZSTD_MAGIC) and not _is_tar(path):
             return False
         try:
-            with path.open("rb") as fh, open_tar_stream(fh) as tar:
+            with path.open("rb") as fh, open_tar_limited(fh, SNIFF_BYTES) as tar:
                 for i, m in enumerate(tar):
                     if _manifest_top(safety.normalize_member(m.name)) is not None:
                         return True
@@ -133,15 +148,20 @@ class TarballReader:
         raw = staging.parent / "raw"
         budget = safety.ExtractBudget()
         try:
-            with path.open("rb") as fh, open_tar_stream(fh) as tar:
-                staged = stage_members(tar, raw, skip=is_manifest, on_skipped=grab, budget=budget)
+            with path.open("rb") as fh, open_tar_limited(fh) as tar:
+                staged = stage_members(
+                    tar,
+                    raw,
+                    skip=is_manifest,
+                    on_skipped=grab,
+                    budget=budget,
+                    max_meta=MAX_MANIFEST_BYTES,
+                )
         except tarfile.TarError as e:
             raise TransposeError(f"{path.name}: damaged tarball ({e})") from e
         if len(found) != 1:
             raise UnsafePackageError(f"{path.name}: expected one {MANIFEST}, found {len(found)}")
         mpath, data = found[0]
-        if len(data) > MAX_MANIFEST_BYTES:
-            raise UnsafePackageError(f"{MANIFEST} is larger than {MAX_MANIFEST_BYTES} bytes")
         top = _manifest_top(mpath) or ""
         payload_prefix = f"{top}/{PAYLOAD}" if top else f"/{PAYLOAD}"
         on_disk = {
@@ -149,9 +169,9 @@ class TarballReader:
             for e in staged
             if e.path.startswith(payload_prefix + "/")
         }
-        src_payload = raw / payload_prefix.lstrip("/")
+        src_payload = _real_dir_path(raw, payload_prefix)
         staging.parent.mkdir(parents=True, exist_ok=True)
-        if src_payload.is_dir() and not src_payload.is_symlink():
+        if src_payload is not None:
             src_payload.rename(staging)
         else:
             staging.mkdir()
@@ -166,8 +186,12 @@ class TarballWriter:
     format = Format.TARBALL
 
     def file_name(self, pkg: Package, opts: WriteOptions) -> str:
+        """``name-[epoch_]version[-release].arch.tar.gz`` (epoch kept so two
+        epochs of one version never collide)."""
         safety.check_identity(pkg)
-        return f"{pkg.name}-{pkg.version}-{pkg.release or '0'}.{pkg.arch}.tar.gz"
+        epoch = f"{pkg.epoch}_" if pkg.epoch else ""
+        release = f"-{pkg.release}" if pkg.release else ""
+        return f"{pkg.name}-{epoch}{pkg.version}{release}.{pkg.arch}.tar.gz"
 
     def write(self, pkg: Package, opts: WriteOptions) -> Path:
         opts.out_dir.mkdir(parents=True, exist_ok=True)
@@ -175,13 +199,17 @@ class TarballWriter:
         top = out.name.removesuffix(".tar.gz") + "/"
         attrs = _attrs(pkg)
         with tarfile.open(out, "w:gz", format=tarfile.PAX_FORMAT) as tar:
-            bytes_member(tar, top + MANIFEST, json.dumps(_to_manifest(pkg), indent=2).encode())
+            manifest = _to_manifest(pkg, keep_scripts=opts.keep_scripts)
+            bytes_member(tar, top + MANIFEST, json.dumps(manifest, indent=2).encode())
             bytes_member(tar, top + ATTRS, attrs.encode())
             bytes_member(tar, top + "install.sh", INSTALL_SH.encode(), 0o755)
             bytes_member(tar, top + "uninstall.sh", UNINSTALL_SH.encode(), 0o755)
             if opts.keep_scripts:
                 for name, body in pkg.scripts.present().items():
                     bytes_member(tar, f"{top}scripts/{name}", body.encode(), 0o644)
+            payload_dir = tarfile.TarInfo(top + PAYLOAD)
+            payload_dir.type, payload_dir.mode = tarfile.DIRTYPE, 0o755
+            tar.addfile(payload_dir)  # present even for a package with no files
             add_payload(tar, pkg, prefix=top + PAYLOAD + "/")
         return out
 
@@ -218,7 +246,23 @@ def _attrs(pkg: Package) -> str:
     return "".join(line + "\n" for line in lines)
 
 
-def _to_manifest(pkg: Package) -> dict[str, Any]:
+def _real_dir_path(base: Path, rel: str) -> Path | None:
+    """``base/rel`` if every component below ``base`` is a real directory;
+    None if it does not exist. A symlink anywhere on the way is refused, so
+    a hostile archive cannot make us rename (and later delete) a host path."""
+    cur = base
+    for part in [p for p in rel.split("/") if p]:
+        cur = cur / part
+        if cur.is_symlink():
+            raise UnsafePackageError(f"{rel} goes through a symlink in the archive")
+        if not cur.exists():
+            return None
+        if not cur.is_dir():
+            raise UnsafePackageError(f"{rel} is not a directory in the archive")
+    return cur
+
+
+def _to_manifest(pkg: Package, *, keep_scripts: bool = True) -> dict[str, Any]:
     return {
         "transpose_manifest": 1,
         "name": pkg.name,
@@ -234,7 +278,7 @@ def _to_manifest(pkg: Package) -> dict[str, Any]:
         "vendor": pkg.vendor,
         "group": pkg.group,
         "relations": {r.value: [_dep_json(d) for d in ds] for r, ds in pkg.relations.items()},
-        "scripts": asdict(pkg.scripts),
+        "scripts": asdict(pkg.scripts) if keep_scripts else {},
         "files": [{**asdict(f), "kind": f.kind.value} for f in pkg.files],
         "source_format": pkg.source_format.value if pkg.source_format else None,
     }
@@ -351,7 +395,7 @@ def _from_manifest(m: Any, staging: Path, on_disk: dict[str, FileEntry]) -> Pack
         version=_str(m, "version"),
         release=_str(m, "release", "1"),
         epoch=_int(m, "epoch", 0, 0, 2**31 - 1),
-        arch=_str(m, "arch", "noarch"),
+        arch=distros.canonical_arch(_str(m, "arch", "noarch")),
         summary=_str(m, "summary"),
         description=_str(m, "description"),
         license=_str(m, "license"),
