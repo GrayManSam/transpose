@@ -10,6 +10,7 @@ system: no scriptlet is ever executed and nothing is installed.
 from __future__ import annotations
 
 import enum
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -22,6 +23,12 @@ class Format(enum.StrEnum):
     ARCH = "arch"  # Arch, Manjaro, EndeavourOS, CachyOS (.pkg.tar.zst / .xz)
     APK = "apk"  # Alpine, postmarketOS (.apk, musl)
     TARBALL = "tarball"  # portable .tar.gz/.tar.zst with install/uninstall script
+
+
+# Dependency names and versions end up inside control files and spec files,
+# so they may not contain whitespace or control characters (no line breaks
+# that could inject a new field or %macro line).
+_PLAIN = re.compile(r"[^\s\x00-\x1f\x7f]+")
 
 
 class Relation(enum.StrEnum):
@@ -65,6 +72,10 @@ class Dependency:
             raise ValueError(f"bad version operator {self.op!r} for {self.name}")
         if bool(self.op) != bool(self.version):
             raise ValueError(f"operator and version must come together for {self.name}")
+        if not _PLAIN.fullmatch(self.name) or (self.version and not _PLAIN.fullmatch(self.version)):
+            raise ValueError(
+                f"dependency {self.name!r} {self.version!r} has spaces or control characters"
+            )
 
     def __str__(self) -> str:
         own = f"{self.name} {self.op} {self.version}" if self.op else self.name
@@ -158,7 +169,8 @@ class Package:
         return [f for f in self.files if f.is_config]
 
     def installed_size(self) -> int:
-        return sum(f.size for f in self.files if f.kind is FileKind.FILE)
+        # hard links are stored as full copies by the writers, so they count too
+        return sum(f.size for f in self.files if f.kind in (FileKind.FILE, FileKind.HARDLINK))
 
     def note(self, message: str) -> None:
         if message not in self.notes:

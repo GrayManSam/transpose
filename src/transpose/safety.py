@@ -8,13 +8,14 @@ route every entry through :func:`staged_path` and :class:`ExtractBudget`.
 
 from __future__ import annotations
 
+import functools
 import posixpath
 import re
 import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from .model import Package, UnsafePackageError
+from .model import FileKind, Package, UnsafePackageError
 
 DEFAULT_MAX_TOTAL = 8 * 1024**3  # 8 GiB unpacked
 DEFAULT_MAX_ENTRIES = 500_000
@@ -45,11 +46,20 @@ def staged_path(root: Path, install_path: str) -> Path:
     """
     clean = normalize_member(install_path)
     target = root / clean.lstrip("/")
-    root_real = root.resolve()
-    parent_real = target.parent.resolve()
+    root_real = _resolved(root)
+    try:
+        parent_real = target.parent.resolve()
+    except (RuntimeError, OSError) as e:  # symlink loop (RuntimeError before 3.13)
+        raise UnsafePackageError(f"{install_path!r}: cannot resolve its folder ({e})") from e
     if parent_real != root_real and root_real not in parent_real.parents:
         raise UnsafePackageError(f"{install_path!r} resolves outside the staging area")
     return target
+
+
+@functools.lru_cache(maxsize=64)
+def _resolved(root: Path) -> Path:
+    """The staging root never moves while it is being filled; resolve it once."""
+    return root.resolve()
 
 
 def check_symlink_target(install_path: str, link_target: str) -> None:
@@ -113,7 +123,7 @@ def join_install(base: str, name: str) -> str:
 # Debian Policy, RPM, pacman and apk allow for real packages.
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9+._@-]{0,199}")
-_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9+.~_-]{0,127}")
+_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9+.~^_-]{0,127}")  # ^ = RPM caret versions
 _ARCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
 _ACCOUNT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}")
 
@@ -133,6 +143,33 @@ def check_identity(pkg: Package) -> None:
     _check("arch", pkg.arch, _ARCH)
     if not 0 <= pkg.epoch < 2**31:
         raise UnsafePackageError(f"refusing package epoch {pkg.epoch!r}")
+    for field in ("summary", "license", "url", "maintainer", "vendor", "group"):
+        if _CONTROL.search(getattr(pkg, field)):
+            raise UnsafePackageError(f"package {field} contains a line break or control character")
+    if _CONTROL_MULTI.search(pkg.description):
+        raise UnsafePackageError("package description contains control characters")
+    if not _INTERPRETER.fullmatch(pkg.scripts.interpreter):
+        raise UnsafePackageError(f"refusing script interpreter {pkg.scripts.interpreter!r}")
+
+
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_CONTROL_MULTI = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")  # \t and \n allowed
+_INTERPRETER = re.compile(r"/[A-Za-z0-9/._+-]{1,127}")
+
+
+def privilege_notes(pkg: Package) -> list[str]:
+    """Things an installer applies as root that deserve a human look."""
+    suid = [f.path for f in pkg.files if f.kind is not FileKind.SYMLINK and f.mode & 0o6000]
+    owners = sorted(
+        {f"{f.owner}:{f.group}" for f in pkg.files if (f.owner, f.group) != ("root", "root")}
+    )
+    notes = []
+    if suid:
+        shown = ", ".join(suid[:8]) + (" ..." if len(suid) > 8 else "")
+        notes.append(f"{len(suid)} setuid/setgid files: {shown}")
+    if owners:
+        notes.append(f"files owned by non-root users or groups: {', '.join(owners[:8])}")
+    return notes
 
 
 def check_account(kind: str, value: str) -> None:

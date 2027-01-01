@@ -12,6 +12,7 @@ import os
 import shutil
 import stat
 import tarfile
+import zlib
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import IO, Protocol
@@ -60,6 +61,28 @@ def zstd_compress(data: bytes, level: int = 19) -> bytes:
 
 
 ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+
+
+def _corrupt_errors() -> tuple[type[BaseException], ...]:
+    errs: list[type[BaseException]] = [
+        tarfile.TarError,
+        EOFError,
+        zlib.error,
+        lzma.LZMAError,
+        gzip.BadGzipFile,
+    ]
+    try:
+        from compression import zstd  # type: ignore[import-not-found,unused-ignore]
+
+        errs.append(zstd.ZstdError)
+    except (ImportError, AttributeError):
+        pass
+    return tuple(errs)
+
+
+# Exceptions that mean "this archive is damaged", for readers to turn into a
+# clean TransposeError.
+CORRUPT: tuple[type[BaseException], ...] = _corrupt_errors()
 
 
 def open_tar_stream(fileobj: IO[bytes]) -> tarfile.TarFile:
@@ -157,8 +180,11 @@ def stage_members(
             continue
         safety.refuse_special(ipath, _tar_mode(m))
         dest = safety.staged_path(root, ipath)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        entries[ipath] = _stage_one(tar, m, ipath, root, dest, budget)
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            entries[ipath] = _stage_one(tar, m, ipath, root, dest, budget)
+        except (FileExistsError, NotADirectoryError, IsADirectoryError, RuntimeError) as e:
+            raise UnsafePackageError(f"{ipath!r} conflicts with an earlier entry ({e})") from e
     return list(entries.values())
 
 
@@ -217,16 +243,37 @@ def _stage_one(
     raise UnsafePackageError(f"{ipath!r}: unsupported tar member type {m.type!r}")
 
 
+def _account(name: str, num: int) -> str:
+    """A tar header's user/group as a safe name: the name if it is plain,
+    otherwise the number, otherwise root."""
+    try:
+        safety.check_account("owner", name)
+        return name
+    except UnsafePackageError:
+        return str(num) if num > 0 else "root"
+
+
+def _mtime(value: float) -> int:
+    try:
+        t = int(value)
+    except (OverflowError, ValueError):  # PAX mtime can be inf or nan
+        return 0
+    return min(max(t, 0), MAX_MTIME)
+
+
+MAX_MTIME = 2**40
+
+
 def _entry(m: tarfile.TarInfo, ipath: str, kind: FileKind, *, link: str, size: int) -> FileEntry:
     return FileEntry(
         path=ipath,
         kind=kind,
         mode=stat.S_IMODE(m.mode),
-        owner=m.uname or ("root" if m.uid == 0 else str(m.uid)),
-        group=m.gname or ("root" if m.gid == 0 else str(m.gid)),
+        owner=_account(m.uname, m.uid),
+        group=_account(m.gname, m.gid),
         size=size,
         link_target=link,
-        mtime=int(m.mtime),
+        mtime=_mtime(m.mtime),
     )
 
 

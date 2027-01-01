@@ -21,8 +21,11 @@ This file is also the reference implementation for writing a format module.
 from __future__ import annotations
 
 import json
+import shutil
 import stat
 import tarfile
+import tempfile
+from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -39,7 +42,7 @@ from ..model import (
     TransposeError,
     UnsafePackageError,
 )
-from ._tar import ZSTD_MAGIC, add_payload, bytes_member, open_tar_limited, stage_members
+from ._tar import CORRUPT, ZSTD_MAGIC, add_payload, bytes_member, open_tar_limited, stage_members
 from .base import WriteOptions
 
 MANIFEST = "transpose.json"
@@ -47,12 +50,15 @@ PAYLOAD = "payload"
 ATTRS = "attrs.txt"
 MAX_MANIFEST_BYTES = 64 * 1024**2
 SNIFF_BYTES = 64 * 1024**2
+_SNIFF_ERRORS: tuple[type[BaseException], ...] = (*CORRUPT, OSError, UnsafePackageError)
 
 INSTALL_SH = r"""#!/bin/sh
 # Made by transpose. Copies payload/ into PREFIX (default: /) and applies the
-# owners and modes listed in attrs.txt. The original package's maintainer
-# scripts are NOT run; they are in scripts/ for you to read.
+# owners and modes listed in attrs.txt ("mode owner group flag path"; flag c =
+# config file). The original package's maintainer scripts are NOT run; they
+# are in scripts/ for you to read.
 set -eu
+umask 022
 here=$(cd "$(dirname "$0")" && pwd)
 prefix=${PREFIX:-/}
 case "$prefix" in /*) ;; *) prefix="$(pwd)/$prefix" ;; esac   # before any cd
@@ -64,23 +70,52 @@ if [ "$root" -eq 0 ] && [ -z "$prefix" ]; then
   exit 1
 fi
 list="$here/installed-files.txt"
-printf 'prefix %s\n' "${prefix:-/}" > "$list"
+if [ -f "$list" ]; then
+  old=$(sed -n 's/^prefix //p' "$list" | head -n 1)
+  if [ "$old" != "${prefix:-/}" ]; then
+    echo "Already installed into $old; run uninstall.sh first." >&2
+    exit 1
+  fi
+else
+  printf 'prefix %s\n' "${prefix:-/}" > "$list"
+fi
+record() { grep -qxF -- "$1" "$list" || printf '%s\n' "$1" >> "$list"; }
 cd "$here/payload"
-while read -r mode owner group path; do
+while read -r mode owner group flag path; do
   src=".$path"
   dst="$prefix$path"
   if [ -d "$src" ] && [ ! -L "$src" ]; then
     [ -d "$dst" ] && continue          # never re-own or re-mode an existing directory
+    if [ -e "$dst" ] || [ -L "$dst" ]; then
+      echo "conflict: $dst exists and is not a directory; nothing more installed" >&2
+      exit 1
+    fi
     mkdir -p "$dst"
-    printf 'd %s\n' "$path" >> "$list"
+    record "d $path"
   else
+    if [ -d "$dst" ] && [ ! -L "$dst" ]; then
+      echo "conflict: $dst is a directory; nothing more installed" >&2
+      exit 1
+    fi
+    exists=0
+    { [ -e "$dst" ] || [ -L "$dst" ]; } && exists=1
+    if [ "$flag" = c ] && [ "$exists" -eq 1 ] && ! grep -qxF -- "f $path" "$list"; then
+      dst="$dst.transpose-new"
+      echo "kept your $prefix$path; the package's version is $dst" >&2
+    fi
     mkdir -p "$(dirname "$dst")"
     rm -f "$dst"
     cp -P "$src" "$dst"
-    printf 'f %s\n' "$path" >> "$list"
+    record "f ${dst#"$prefix"}"
   fi
   if [ "$root" -eq 1 ]; then
-    chown -h "$owner:$group" "$dst" 2>/dev/null || chown -h 0:0 "$dst"
+    if ! chown -h "$owner:$group" "$dst" 2>/dev/null; then
+      # no such user/group here: use root, and strip setuid/setgid so an
+      # unknown owner can never turn into a setuid-root program
+      echo "warning: $owner:$group does not exist; $dst is root-owned without setuid/setgid" >&2
+      chown -h 0:0 "$dst"
+      mode="0${mode#?}"
+    fi
   fi
   [ -L "$dst" ] || chmod "$mode" "$dst"   # after chown, which clears setuid
 done < "$here/attrs.txt"
@@ -130,7 +165,7 @@ class TarballReader:
                         return True
                     if i > 64:  # the manifest is written first; do not scan huge tars
                         return False
-        except (tarfile.TarError, OSError, UnsafePackageError):
+        except _SNIFF_ERRORS:
             return False
         return False
 
@@ -145,7 +180,22 @@ class TarballReader:
                 raise UnsafePackageError(f"{ipath} is not a regular file")
             found.append((ipath, data))
 
-        raw = staging.parent / "raw"
+        staging.parent.mkdir(parents=True, exist_ok=True)
+        raw = Path(tempfile.mkdtemp(prefix=".transpose-raw-", dir=staging.parent))
+        try:
+            return self._read(path, staging, raw, found, is_manifest, grab)
+        finally:
+            shutil.rmtree(raw, ignore_errors=True)
+
+    def _read(
+        self,
+        path: Path,
+        staging: Path,
+        raw: Path,
+        found: list[tuple[str, bytes]],
+        is_manifest: Callable[[str], bool],
+        grab: Callable[[str, tarfile.TarInfo, bytes | None], None],
+    ) -> Package:
         budget = safety.ExtractBudget()
         try:
             with path.open("rb") as fh, open_tar_limited(fh) as tar:
@@ -157,8 +207,8 @@ class TarballReader:
                     budget=budget,
                     max_meta=MAX_MANIFEST_BYTES,
                 )
-        except tarfile.TarError as e:
-            raise TransposeError(f"{path.name}: damaged tarball ({e})") from e
+        except CORRUPT as e:
+            raise TransposeError(f"{path.name}: damaged or truncated archive ({e})") from e
         if len(found) != 1:
             raise UnsafePackageError(f"{path.name}: expected one {MANIFEST}, found {len(found)}")
         mpath, data = found[0]
@@ -170,14 +220,13 @@ class TarballReader:
             if e.path.startswith(payload_prefix + "/")
         }
         src_payload = _real_dir_path(raw, payload_prefix)
-        staging.parent.mkdir(parents=True, exist_ok=True)
         if src_payload is not None:
             src_payload.rename(staging)
         else:
             staging.mkdir()
         try:
             manifest = json.loads(data.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as e:
             raise TransposeError(f"{MANIFEST} is not valid JSON: {e}") from e
         return _from_manifest(manifest, staging, on_disk)
 
@@ -235,15 +284,28 @@ def _manifest_top(ipath: str) -> str | None:
 
 
 def _attrs(pkg: Package) -> str:
+    """One line per path: ``mode owner group flag path``, sorted so parents come
+    first. Parent folders the manifest does not list are added as 0755 root, the
+    same way add_payload puts them in the tar, so install.sh creates and records
+    them (and uninstall.sh can remove them)."""
+    listed = {e.path for e in pkg.files}
+    implied = {parent for e in pkg.files for parent in _parent_dirs(e.path) if parent not in listed}
+    rows = list(pkg.files) + [FileEntry(p, FileKind.DIR, 0o755) for p in implied]
     lines = []
-    for e in sorted(pkg.files, key=lambda f: f.path):
+    for e in sorted(rows, key=lambda f: f.path):
         safety.check_listable(e.path)
         safety.check_account("owner", e.owner)
         safety.check_account("group", e.group)
         if e.path != e.path.strip():
             raise UnsafePackageError(f"path has leading or trailing spaces: {e.path!r}")
-        lines.append(f"{stat.S_IMODE(e.mode):04o} {e.owner} {e.group} {e.path}")
+        flag = "c" if e.is_config else "-"
+        lines.append(f"{stat.S_IMODE(e.mode):04o} {e.owner} {e.group} {flag} {e.path}")
     return "".join(line + "\n" for line in lines)
+
+
+def _parent_dirs(path: str) -> list[str]:
+    parts = path.strip("/").split("/")[:-1]
+    return ["/" + "/".join(parts[: i + 1]) for i in range(len(parts))]
 
 
 def _real_dir_path(base: Path, rel: str) -> Path | None:
@@ -316,6 +378,13 @@ def _int(m: dict[str, Any], key: str, default: int, lo: int, hi: int) -> int:
     return v
 
 
+def _bool(m: dict[str, Any], key: str) -> bool:
+    v = m.get(key, False)
+    if not isinstance(v, bool):
+        raise _Bad(f"{MANIFEST}: {key} must be true or false")
+    return v
+
+
 def _dep_from(j: Any, depth: int = 0) -> Dependency:
     if not isinstance(j, dict) or depth > 4:
         raise _Bad(f"{MANIFEST}: bad dependency entry")
@@ -365,7 +434,7 @@ def _file_from(j: Any, on_disk: dict[str, FileEntry]) -> FileEntry:
         group=group,
         size=staged.size if staged else 0,
         link_target=staged.link_target if staged else "",
-        is_config=bool(j.get("is_config", False)),
+        is_config=_bool(j, "is_config"),
         mtime=_int(j, "mtime", 0, 0, 2**40),
     )
 
@@ -373,7 +442,8 @@ def _file_from(j: Any, on_disk: dict[str, FileEntry]) -> FileEntry:
 def _from_manifest(m: Any, staging: Path, on_disk: dict[str, FileEntry]) -> Package:
     if not isinstance(m, dict):
         raise _Bad(f"{MANIFEST} must be a JSON object")
-    if m.get("transpose_manifest") != 1:
+    version = m.get("transpose_manifest")
+    if type(version) is not int or version != 1:
         raise _Bad(f"{MANIFEST}: unknown manifest version {m.get('transpose_manifest')!r}")
     rels = m.get("relations") or {}
     files = m.get("files") or []

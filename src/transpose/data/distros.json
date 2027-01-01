@@ -1,41 +1,217 @@
 {
   "_comment": "Target distro profiles. glibc = C library version the distro ships (null = rolling or musl), checked weekly against the official container images by .github/workflows/verify-distros.yml. codename = UBUNTU_CODENAME, used to recognise Ubuntu-based distros (Pop!_OS, Zorin, elementary ...).",
   "arch_names": {
-    "x86_64":  {"deb": "amd64", "rpm": "x86_64",  "arch": "x86_64",  "apk": "x86_64"},
-    "aarch64": {"deb": "arm64", "rpm": "aarch64", "arch": "aarch64", "apk": "aarch64"},
-    "armv7":   {"deb": "armhf", "rpm": "armv7hl", "arch": "armv7h",  "apk": "armv7"},
-    "i686":    {"deb": "i386",  "rpm": "i686",    "arch": "i686",    "apk": "x86"},
-    "riscv64": {"deb": "riscv64", "rpm": "riscv64", "arch": "riscv64", "apk": "riscv64"},
-    "ppc64le": {"deb": "ppc64el", "rpm": "ppc64le", "arch": "ppc64le", "apk": "ppc64le"},
-    "s390x":   {"deb": "s390x", "rpm": "s390x",   "arch": "s390x",   "apk": "s390x"},
-    "noarch":  {"deb": "all",   "rpm": "noarch",  "arch": "any",     "apk": "noarch"}
+    "x86_64": {
+      "deb": "amd64",
+      "rpm": "x86_64",
+      "arch": "x86_64",
+      "apk": "x86_64"
+    },
+    "aarch64": {
+      "deb": "arm64",
+      "rpm": "aarch64",
+      "arch": "aarch64",
+      "apk": "aarch64"
+    },
+    "armv7": {
+      "deb": "armhf",
+      "rpm": "armv7hl",
+      "arch": "armv7h",
+      "apk": "armv7"
+    },
+    "i686": {
+      "deb": "i386",
+      "rpm": "i686",
+      "arch": "i686",
+      "apk": "x86"
+    },
+    "riscv64": {
+      "deb": "riscv64",
+      "rpm": "riscv64",
+      "arch": "riscv64",
+      "apk": "riscv64"
+    },
+    "ppc64le": {
+      "deb": "ppc64el",
+      "rpm": "ppc64le",
+      "arch": "ppc64le",
+      "apk": "ppc64le"
+    },
+    "s390x": {
+      "deb": "s390x",
+      "rpm": "s390x",
+      "arch": "s390x",
+      "apk": "s390x"
+    },
+    "noarch": {
+      "deb": "all",
+      "rpm": "noarch",
+      "arch": "any",
+      "apk": "noarch"
+    },
+    "loong64": {
+      "deb": "loong64",
+      "rpm": "loongarch64",
+      "arch": "loong64",
+      "apk": "loongarch64"
+    }
+  },
+  "arch_aliases": {
+    "_comment": "Other spellings seen in the wild, mapped to a canonical name.",
+    "i386": "i686",
+    "i486": "i686",
+    "i586": "i686",
+    "armv7l": "armv7"
+  },
+  "defaults": {
+    "_comment": "Target used when only a format is named (--to deb).",
+    "deb": "ubuntu:24.04",
+    "rpm": "fedora:43",
+    "arch": "arch:rolling",
+    "apk": "alpine:3.21"
+  },
+  "host_aliases": {
+    "_comment": "os-release ID -> the distro key prefix it is compatible with.",
+    "rocky": "rhel",
+    "almalinux": "rhel",
+    "centos": "rhel",
+    "ol": "rhel",
+    "linuxmint": "mint",
+    "raspbian": "debian"
+  },
+  "family_fallbacks": {
+    "_comment": "Rolling distros matched by ID or ID_LIKE when no versioned key fits.",
+    "arch": "arch:rolling",
+    "manjaro": "arch:rolling",
+    "endeavouros": "arch:rolling",
+    "cachyos": "arch:rolling",
+    "opensuse-tumbleweed": "opensuse:tumbleweed"
   },
   "families": {
-    "debian": {"format": "deb", "libc": "glibc", "mapping": "debian"},
-    "fedora": {"format": "rpm", "libc": "glibc", "mapping": "fedora"},
-    "rhel":   {"format": "rpm", "libc": "glibc", "mapping": "fedora"},
-    "suse":   {"format": "rpm", "libc": "glibc", "mapping": "suse"},
-    "arch":   {"format": "arch", "libc": "glibc", "mapping": "arch"},
-    "alpine": {"format": "apk", "libc": "musl", "mapping": "alpine"}
+    "debian": {
+      "format": "deb",
+      "libc": "glibc",
+      "mapping": "debian"
+    },
+    "fedora": {
+      "format": "rpm",
+      "libc": "glibc",
+      "mapping": "fedora"
+    },
+    "rhel": {
+      "format": "rpm",
+      "libc": "glibc",
+      "mapping": "fedora"
+    },
+    "suse": {
+      "format": "rpm",
+      "libc": "glibc",
+      "mapping": "suse"
+    },
+    "arch": {
+      "format": "arch",
+      "libc": "glibc",
+      "mapping": "arch"
+    },
+    "alpine": {
+      "format": "apk",
+      "libc": "musl",
+      "mapping": "alpine"
+    }
   },
   "distros": {
-    "ubuntu:20.04":   {"family": "debian", "codename": "focal", "glibc": "2.31", "label": "Ubuntu 20.04 LTS"},
-    "ubuntu:22.04":   {"family": "debian", "codename": "jammy", "glibc": "2.35", "label": "Ubuntu 22.04 LTS"},
-    "ubuntu:24.04":   {"family": "debian", "codename": "noble", "glibc": "2.39", "label": "Ubuntu 24.04 LTS"},
-    "debian:11":      {"family": "debian", "glibc": "2.31", "label": "Debian 11 bullseye"},
-    "debian:12":      {"family": "debian", "glibc": "2.36", "label": "Debian 12 bookworm"},
-    "debian:13":      {"family": "debian", "glibc": "2.41", "label": "Debian 13 trixie"},
-    "mint:21":        {"family": "debian", "glibc": "2.35", "label": "Linux Mint 21 (Ubuntu 22.04 base)"},
-    "mint:22":        {"family": "debian", "glibc": "2.39", "label": "Linux Mint 22 (Ubuntu 24.04 base)"},
-    "fedora:41":      {"family": "fedora", "glibc": "2.40", "label": "Fedora 41"},
-    "fedora:42":      {"family": "fedora", "glibc": "2.41", "label": "Fedora 42"},
-    "fedora:43":      {"family": "fedora", "glibc": "2.42", "label": "Fedora 43"},
-    "rhel:8":         {"family": "rhel", "glibc": "2.28", "label": "RHEL / Rocky / Alma 8"},
-    "rhel:9":         {"family": "rhel", "glibc": "2.34", "label": "RHEL / Rocky / Alma 9"},
-    "rhel:10":        {"family": "rhel", "glibc": "2.39", "label": "RHEL / Rocky / Alma 10"},
-    "opensuse:tumbleweed": {"family": "suse", "glibc": null, "label": "openSUSE Tumbleweed (rolling)"},
-    "arch:rolling":   {"family": "arch", "glibc": null, "label": "Arch / Manjaro / EndeavourOS / CachyOS (rolling)"},
-    "alpine:3.20":    {"family": "alpine", "glibc": null, "label": "Alpine 3.20 (musl)"},
-    "alpine:3.21":    {"family": "alpine", "glibc": null, "label": "Alpine 3.21 (musl)"}
+    "ubuntu:20.04": {
+      "family": "debian",
+      "codename": "focal",
+      "glibc": "2.31",
+      "label": "Ubuntu 20.04 LTS"
+    },
+    "ubuntu:22.04": {
+      "family": "debian",
+      "codename": "jammy",
+      "glibc": "2.35",
+      "label": "Ubuntu 22.04 LTS"
+    },
+    "ubuntu:24.04": {
+      "family": "debian",
+      "codename": "noble",
+      "glibc": "2.39",
+      "label": "Ubuntu 24.04 LTS"
+    },
+    "debian:11": {
+      "family": "debian",
+      "glibc": "2.31",
+      "label": "Debian 11 bullseye"
+    },
+    "debian:12": {
+      "family": "debian",
+      "glibc": "2.36",
+      "label": "Debian 12 bookworm"
+    },
+    "debian:13": {
+      "family": "debian",
+      "glibc": "2.41",
+      "label": "Debian 13 trixie"
+    },
+    "mint:21": {
+      "family": "debian",
+      "glibc": "2.35",
+      "label": "Linux Mint 21 (Ubuntu 22.04 base)"
+    },
+    "mint:22": {
+      "family": "debian",
+      "glibc": "2.39",
+      "label": "Linux Mint 22 (Ubuntu 24.04 base)"
+    },
+    "fedora:41": {
+      "family": "fedora",
+      "glibc": "2.40",
+      "label": "Fedora 41"
+    },
+    "fedora:42": {
+      "family": "fedora",
+      "glibc": "2.41",
+      "label": "Fedora 42"
+    },
+    "fedora:43": {
+      "family": "fedora",
+      "glibc": "2.42",
+      "label": "Fedora 43"
+    },
+    "rhel:8": {
+      "family": "rhel",
+      "glibc": "2.28",
+      "label": "RHEL / Rocky / Alma 8"
+    },
+    "rhel:9": {
+      "family": "rhel",
+      "glibc": "2.34",
+      "label": "RHEL / Rocky / Alma 9"
+    },
+    "rhel:10": {
+      "family": "rhel",
+      "glibc": "2.39",
+      "label": "RHEL / Rocky / Alma 10"
+    },
+    "opensuse:tumbleweed": {
+      "family": "suse",
+      "glibc": null,
+      "label": "openSUSE Tumbleweed (rolling)"
+    },
+    "arch:rolling": {
+      "family": "arch",
+      "glibc": null,
+      "label": "Arch / Manjaro / EndeavourOS / CachyOS (rolling)"
+    },
+    "alpine:3.20": {
+      "family": "alpine",
+      "glibc": null,
+      "label": "Alpine 3.20 (musl)"
+    },
+    "alpine:3.21": {
+      "family": "alpine",
+      "glibc": null,
+      "label": "Alpine 3.21 (musl)"
+    }
   }
 }

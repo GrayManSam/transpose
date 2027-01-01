@@ -123,11 +123,14 @@ def main(argv: list[str] | None = None) -> int:
     except BrokenPipeError:  # output piped into head/less that closed early
         sys.stderr.close()
         return EXIT_OK
-    except (OSError, ValueError) as e:
+    except Exception as e:  # last resort: a message, never a traceback
         if os.environ.get("TRANSPOSE_DEBUG"):
             raise
+        kind = "" if isinstance(e, OSError | ValueError) else f"{type(e).__name__}: "
         print(
-            f"transpose: unexpected error: {e} (set TRANSPOSE_DEBUG=1 for details)", file=sys.stderr
+            f"transpose: unexpected error: {kind}{e} (TRANSPOSE_DEBUG=1 shows details; "
+            "please report it at https://github.com/GrayManSam/transpose/issues)",
+            file=sys.stderr,
         )
         return EXIT_ERROR
     return EXIT_ERROR

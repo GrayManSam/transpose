@@ -50,6 +50,9 @@ distro, plus an honest traffic-light report of whether it will install and run.
   decompressed bytes including PAX headers); staged files are read back with `open_staged()`
   (no symlink following). Package identity is checked with `safety.check_identity()` before any
   name reaches a path, and readers must never rename or delete through an archive-controlled path.
+  Free text that writers embed in control files or spec files must be escaped for that format
+  (deb: continuation lines; rpm: `%` → `%%`, never raw into `%(...)`), even though the model
+  already refuses line breaks and control characters in dependency names and one-line fields.
 - `safety.py` — path normalisation, escape checks, device-node refusal, extraction budget.
 - `distros.py` + `data/distros.json` — target profiles, arch naming, host detection.
 - `deps/__init__.py` — `map_relations(pkg, target) -> list[MappingResult]` (U4 implements).

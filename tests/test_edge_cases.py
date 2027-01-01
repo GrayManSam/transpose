@@ -264,8 +264,11 @@ def test_attrs_file_lists_every_path(sample_package: Package, tmp_path: Path) ->
         f = t.extractfile(member)
         assert f is not None
         lines = f.read().decode().splitlines()
-    paths = {line.split(" ", 3)[3] for line in lines}
-    assert paths == {e.path for e in sample_package.files}
+    rows = [line.split(" ", 4) for line in lines]
+    paths = {r[4] for r in rows}
+    assert {e.path for e in sample_package.files} <= paths
+    assert all(r[3] in ("c", "-") for r in rows)
+    assert next(r for r in rows if r[4] == "/etc/hello.conf")[3] == "c"
 
 
 # ── distro detection ────────────────────────────────────────────────────────

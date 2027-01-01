@@ -15,6 +15,18 @@ as a GitHub pre-release with the wheel and source archive.
 - AI-help prompts quote the file path and fence package text as data (prompt-injection guard).
 - Host detection handles single quotes, Alpine point releases and Ubuntu-based distros.
 - CI verifies glibc/musl for every distro image, including Mint via its Ubuntu base.
+- Second independent review (Copilot via First Chair): install.sh now uses umask 022, refuses to
+  put a file where a directory is, keeps an edited config file (the package's copy is installed as
+  `.transpose-new`), records the parent folders it creates, survives re-runs, and drops
+  setuid/setgid when it has to fall back to root for an unknown owner. Dependency names,
+  versions and one-line metadata can no longer carry line breaks or control characters into
+  control files or spec files; script interpreters must be absolute paths. Symlink loops,
+  truncated or corrupt archives and deeply nested JSON give clean errors, and the CLI never
+  prints a traceback. RPM caret versions are accepted; i386/i586/armv7l/loong64 are recognised;
+  unknown architectures, setuid files and non-root owners are reported. Host detection knows
+  Raspberry Pi OS and RHEL rebuilds such as Oracle Linux, and falls back to /usr/lib/os-release.
+  Distro defaults moved into the data file. Release jobs run with least privilege and every
+  GitHub Action is pinned to a commit.
 
 ## 0.0.1a
 - Core: neutral package model, one safety layer for untrusted packages (path escapes,

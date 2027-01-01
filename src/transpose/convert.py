@@ -97,6 +97,10 @@ def prepare(path: Path, to: str, *, work_dir: Path | None = None) -> Plan:
         pkg = reader_for(source_format).read(path, staging / "root")
         pkg.source_format = source_format
         safety.check_identity(pkg)
+        if not distros.is_known_arch(pkg.arch):
+            pkg.note(f"architecture {pkg.arch!r} is unknown to transpose; check it by hand")
+        for note in safety.privilege_notes(pkg):
+            pkg.note(note)
         mapping = deps.map_relations(pkg, target) if target else []
         report = compat.assess(pkg, target, mapping) if target else None
     except BaseException:
