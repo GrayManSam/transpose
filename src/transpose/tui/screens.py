@@ -359,6 +359,11 @@ see the compatibility report, but nothing can be written.
             options.append(Option(row, id=c.key))
         yield OptionList(*options, id="targets")
         yield Static("", id="describe", markup=False)
+        yield Static(
+            "↑ ↓ choose · enter check this target (nothing is written) · esc back · F1 help",
+            classes="keys",
+            markup=False,
+        )
         yield ProblemBox(id="problem")
         yield Static("", id="status", markup=False)
 

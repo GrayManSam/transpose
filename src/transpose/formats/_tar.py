@@ -174,7 +174,8 @@ class _LimitedReader(io.RawIOBase):
     def readable(self) -> bool:
         return True
 
-    def readinto(self, buf: bytearray | memoryview) -> int:  # type: ignore[override]
+    def readinto(self, buffer: WriteableBuffer, /) -> int:
+        buf = memoryview(buffer).cast("B")
         try:
             data = self.inner.read(len(buf))
         except OSError as e:  # bz2 "Invalid data stream", bad gzip header, ...

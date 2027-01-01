@@ -280,10 +280,10 @@ def test_registry_reports_broken_format_module(monkeypatch: pytest.MonkeyPatch) 
 
     real = importlib.import_module
 
-    def broken(name: str, *a: object) -> object:
+    def broken(name: str, package: str | None = None) -> object:
         if name.endswith(".formats.deb"):
             raise ModuleNotFoundError("No module named 'somedep'", name="somedep")
-        return real(name, *a)  # type: ignore[arg-type]
+        return real(name, package)
 
     monkeypatch.setattr(importlib, "import_module", broken)
     with pytest.raises(ModuleNotFoundError):

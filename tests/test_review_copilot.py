@@ -376,5 +376,6 @@ def test_defaults_come_from_data() -> None:
     from transpose.model import Format
 
     data = distros._data()
-    assert data["defaults"]["deb"] == distros.default_for(Format.DEB).key  # type: ignore[union-attr]
+    deb = distros.default_for(Format.DEB)
+    assert deb is not None and data["defaults"]["deb"] == deb.key
     assert "host_aliases" in data and "family_fallbacks" in data

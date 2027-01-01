@@ -48,9 +48,9 @@ def _record(top: Path, prefix: Path) -> Path:
     return prefix / "var/lib/transpose" / f"{top.name}.files"
 
 
-def _tar_bytes(members: list[tuple[str, bytes]], mode: str = "w") -> bytes:
+def _tar_bytes(members: list[tuple[str, bytes]]) -> bytes:
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode=mode, format=tarfile.PAX_FORMAT) as t:  # type: ignore[call-overload]
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as t:
         for name, data in members:
             ti = tarfile.TarInfo(name)
             ti.size = len(data)

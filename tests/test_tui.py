@@ -20,6 +20,7 @@ import pytest
 
 pytest.importorskip("textual")
 
+from textual.app import App  # noqa: E402
 from textual.geometry import Region  # noqa: E402
 from textual.pilot import Pilot  # noqa: E402
 from textual.widget import Widget  # noqa: E402
@@ -113,7 +114,7 @@ async def settle(pilot: Pilot[int]) -> None:
     raise AssertionError("background work did not finish")
 
 
-def text(app: WizardApp) -> str:
+def text(app: App[int]) -> str:
     """Everything the current screen shows as text."""
     parts: list[str] = []
     for w in app.screen.query("*"):
@@ -162,7 +163,7 @@ async def to_report(pilot: Pilot[int], path: Path, key: str = "tarball") -> None
     await pilot.press("enter")
     await settle(pilot)
     await pick_target(pilot, key)
-    assert isinstance(pilot.app.screen, ReportScreen), text(pilot.app)  # type: ignore[arg-type]
+    assert isinstance(pilot.app.screen, ReportScreen), text(pilot.app)
 
 
 def inside(region: Region, size: tuple[int, int] = SMALL) -> bool:
@@ -236,7 +237,8 @@ def test_report_against_a_distro_shows_verdict_findings_and_mapping(
         assert "Maintainer scripts call no source-distro tools" in shown
         assert "Fix:" in shown
         table = app.screen.query_one("#mapping", DataTable)
-        assert table.row_count == len(app.state.plan.mapping) > 0  # type: ignore[union-attr]
+        plan = app.state.plan
+        assert plan is not None and table.row_count == len(plan.mapping) > 0
         assert "glibc >= 2.31" in shown
         verdict = app.screen.query_one("#verdict", Static)
         assert verdict.has_class("yellow")
@@ -465,11 +467,12 @@ def test_browser_shows_packages_and_opens_by_keyboard(pkg_dir: Path, out_dir: Pa
         assert "notes.txt" in labels()
         await pilot.press("a")
         await settle(pilot)
-        tree = app.screen.query_one("#tree")
+        tree = app.screen.query_one("#tree", PackageTree)
         wanted = labels().index(OUT_NAME)
         for _ in range(wanted + 1):  # root, then its children
             await pilot.press("down")
-        assert str(tree.cursor_node.label) == OUT_NAME  # type: ignore[attr-defined]
+        node = tree.cursor_node
+        assert node is not None and str(node.label) == OUT_NAME
         await pilot.press("enter")
         await settle(pilot)
         assert isinstance(app.screen, PackageScreen)
@@ -598,6 +601,21 @@ def test_unknown_host_starts_at_the_top(pkg_dir: Path, pkg_file: Path, out_dir: 
         await pilot.press("enter")
         assert "This machine: not recognised" in text(app)
         assert app.screen.query_one("#targets", OptionList).highlighted == 0
+
+    drive(app, body)
+
+
+def test_target_step_shows_its_main_key(pkg_dir: Path, pkg_file: Path, out_dir: Path) -> None:
+    app = make_app(pkg_dir, out_dir)
+
+    async def body(pilot: Pilot[int]) -> None:
+        await open_file(pilot, pkg_file)
+        await pilot.press("enter")
+        await settle(pilot)
+        assert isinstance(app.screen, TargetScreen)
+        assert "enter check this target (nothing is written)" in text(app)
+        hint = app.screen.query_one(".keys", Static)
+        assert inside(hint.region)  # visible at 80x24
 
     drive(app, body)
 
