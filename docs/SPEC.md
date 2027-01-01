@@ -43,9 +43,17 @@ distro, plus an honest traffic-light report of whether it will install and run.
 ## 5. Architecture (done in core; units must not change these contracts without saying so)
 
 - `model.py` — `Package`, `Dependency`, `FileEntry`, `Scriptlets`, `Format`, `Relation`, errors.
-- `formats/base.py` — `Reader.sniff/read`, `Writer.file_name/write`, `WriteOptions`.
+- `formats/base.py` — `Reader.sniff/read`, `Writer.file_name/preview/write`, `WriteOptions`.
+  `preview` returns the notes `write` will add (names, versions, relations, scripts it must
+  change or drop) without building, so `convert.prepare` can put them in the report.
 - `formats/__init__.py` — registry; a module `formats/<name>.py` exposing `READER`/`WRITER` is found automatically.
-- `formats/_tar.py` — the only place tar members are staged (`stage_members`) or built (`add_payload`).
+- `formats/_tar.py` — the only place tar members are staged (`stage_members`) and where payload
+  tars are built from the manifest (`add_payload`, or `arch.payload_members` over the same
+  layout). Exception, by design: the Arch, apk and deb writers add their own members around
+  that payload with their own `tarfile.open` (`.MTREE` order, apk's per-file
+  `APK-TOOLS.checksum.SHA1` PAX headers, deb's GNU-format control tar), each opening staged
+  files only through `open_regular`. Untrusted extended headers are bounded by
+  `BoundedTarInfo` (1 MiB per header, 4096-byte names) before tarfile reads them.
   Untrusted tars are opened with `open_tar_limited()` (any compression, streamed, hard cap on
   decompressed bytes including PAX headers); staged files are read back with `open_staged()`
   (no symlink following). Package identity is checked with `safety.check_identity()` before any
@@ -136,9 +144,12 @@ Acceptance:
 4. Target: this machine's distro preselected (`detect_host`), list of all targets + plain formats.
 5. Report: GREEN/YELLOW/RED with text labels, findings, and the dependency mapping table.
 6. Done: output path plus the exact install command for the target
-   (`sudo apt install ./x.deb`, `sudo dnf install ./x.rpm`, `sudo zypper install ./x.rpm`,
-   `sudo pacman -U x.pkg.tar.zst`, `sudo apk add --allow-untrusted x.apk`,
-   `tar xf … && sudo ./install.sh`). Nothing is ever installed by the wizard.
+   (`sudo apt install ./x.deb`, `sudo dnf install ./x.rpm`,
+   `sudo zypper install --allow-unsigned-rpm ./x.rpm`, `sudo pacman -U x.pkg.tar.zst`,
+   `sudo apk add --allow-untrusted x.apk` (doas works in place of sudo on Alpine),
+   `tar xf … && sudo ./install.sh`). The templates are data (`install_local` per family in
+   `data/distros.json`); the report states the command before writing and the CLI prints it
+   after `Wrote` (`install_command` in `--json`). Nothing is ever installed by the wizard.
    The tarball's install.sh records what it installed in `PREFIX/var/lib/transpose/<id>.files`
    (owned by the installing user; config files with a SHA-256 so edits survive); uninstall.sh
    trusts only that record, never files in the unpacked bundle, and both scripts refuse paths
@@ -163,7 +174,9 @@ wizard's Report and Done screens offer "Get AI help" (`a`) on RED, which writes 
 - `tests/test_matrix.py`: every readable × writable pair round-trips `sample_package`
   (`tests/sample.py`) through `convert.prepare` + `Plan.write`.
 - Real-tool checks when installed (skip cleanly otherwise): dpkg-deb, rpm, bsdtar (Arch and apk
-  listings), pacman; `apk` itself runs in the CI install matrix.
+  listings), pacman; `apk` itself runs only in the CI install matrix. Status 2027-01-01: the
+  matrix has not yet run for this branch (it triggers on pull requests and pushes to main), so
+  installation by apt, dnf, zypper and apk is not yet shown.
 - Real packages: `scripts/real-packages.sh` fetches one small real `.rpm` (`dnf download tree`)
   and one real `.deb` (Debian pool); `tests/test_real_packages.py` (marker `network`, deselected
   by default; `pytest -m network`) converts each to every other format.
