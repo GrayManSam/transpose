@@ -11,13 +11,12 @@ spellings are data (``data/versions.json``, with sources).
 from __future__ import annotations
 
 import dataclasses
-import json
 import re
 from dataclasses import dataclass
 from functools import cache
-from importlib import resources
 
-from .model import Dependency, Format, Package, TransposeError
+from . import datafile
+from .model import Dependency, Format, Package
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,38 +28,19 @@ class _Rules:
     lead_letters: dict[str, dict[str, str]]  # format -> kind -> letters put before a digit
 
 
-def _str_map(value: object, what: str) -> dict[str, str]:
-    if not isinstance(value, dict) or not all(
-        isinstance(k, str) and isinstance(v, str) for k, v in value.items()
-    ):
-        raise TransposeError(f"data/versions.json: {what} must map strings to strings")
-    return {str(k): str(v) for k, v in value.items()}
-
-
 def _nested(value: object, what: str) -> dict[str, dict[str, str]]:
-    if not isinstance(value, dict):
-        raise TransposeError(f"data/versions.json: {what} must be an object")
     return {
-        str(k): _str_map(v, f"{what}.{k}") for k, v in value.items() if not str(k).startswith("_")
+        k: datafile.text_map(v, f"versions.json {what}.{k}")
+        for k, v in datafile.public(datafile.obj(value, f"versions.json {what}")).items()
     }
-
-
-def _words(value: object, what: str) -> tuple[str, ...]:
-    if not isinstance(value, list) or not all(isinstance(w, str) for w in value):
-        raise TransposeError(f"data/versions.json: {what} must be a list of strings")
-    return tuple(str(w) for w in value)
 
 
 @cache
 def _rules() -> _Rules:
-    raw: object = json.loads(
-        resources.files("transpose").joinpath("data/versions.json").read_text("utf-8")
-    )
-    if not isinstance(raw, dict):
-        raise TransposeError("data/versions.json must be an object")
+    raw = datafile.load("transpose", "data/versions.json")
     return _Rules(
-        pre_words=_words(raw.get("pre_words"), "pre_words"),
-        post_words=_words(raw.get("post_words"), "post_words"),
+        pre_words=tuple(datafile.texts(raw.get("pre_words"), "versions.json pre_words")),
+        post_words=tuple(datafile.texts(raw.get("post_words"), "versions.json post_words")),
         source_markers=_nested(raw.get("source_markers"), "source_markers"),
         target_markers=_nested(raw.get("target_markers"), "target_markers"),
         lead_letters=_nested(raw.get("lead_letters"), "lead_letters"),

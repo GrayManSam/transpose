@@ -27,7 +27,6 @@ from __future__ import annotations
 import bz2
 import fnmatch
 import gzip
-import json
 import lzma
 import os
 import re
@@ -40,11 +39,10 @@ import tempfile
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from functools import cache
-from importlib import resources
 from pathlib import Path
-from typing import IO, Any, cast
+from typing import IO, cast
 
-from .. import distros, safety
+from .. import datafile, distros, safety
 from ..model import (
     Dependency,
     FileEntry,
@@ -790,26 +788,42 @@ _ID_OK = re.compile(r"^[A-Za-z0-9_.][A-Za-z0-9_.-]*$")
 _UNSAFE_TMP = re.compile(r"[\s%\"'\\]")
 
 
+@dataclass(frozen=True, slots=True)
+class _RpmData:
+    """data/rpm.json, shape-checked once."""
+
+    install_hints: dict[str, str]  # host family (or "unknown") -> how to get rpmbuild
+    system_paths: frozenset[str]
+    system_patterns: tuple[str, ...]
+
+
 @cache
-def _data() -> dict[str, Any]:
-    text = resources.files("transpose").joinpath("data/rpm.json").read_text("utf-8")
-    loaded: dict[str, Any] = json.loads(text)
-    return loaded
+def _data() -> _RpmData:
+    raw = datafile.load("transpose", "data/rpm.json")
+    hints = datafile.text_map(raw.get("rpmbuild_install_hint"), "rpm.json rpmbuild_install_hint")
+    if "unknown" not in hints:
+        raise TransposeError("data file: rpm.json rpmbuild_install_hint needs 'unknown'")
+    dirs = datafile.obj(raw.get("system_dirs"), "rpm.json system_dirs")
+    return _RpmData(
+        install_hints=hints,
+        system_paths=frozenset(datafile.texts(dirs.get("paths"), "system_dirs.paths")),
+        system_patterns=tuple(datafile.texts(dirs.get("patterns"), "system_dirs.patterns")),
+    )
 
 
 def install_hint() -> str:
     """How to get rpmbuild on the machine transpose is running on."""
-    hints: dict[str, str] = _data()["rpmbuild_install_hint"]
+    hints = _data().install_hints
     host = distros.detect_host()
     return hints.get(host.family if host else "unknown", hints["unknown"])
 
 
 def is_system_dir(path: str) -> bool:
     """Directories the base system owns; a converted package must not own them."""
-    table = _data()["system_dirs"]
-    if path in table["paths"]:
+    data = _data()
+    if path in data.system_paths:
         return True
-    return any(fnmatch.fnmatchcase(path, pat) for pat in table["patterns"])
+    return any(fnmatch.fnmatchcase(path, pat) for pat in data.system_patterns)
 
 
 def _macro_escape(text: str) -> str:

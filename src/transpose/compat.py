@@ -11,14 +11,12 @@ the words it looks for live in deps/data/compat.json.
 from __future__ import annotations
 
 import enum
-import json
 import posixpath
 import re
 from dataclasses import dataclass, field
 from functools import cache
-from importlib import resources
-from typing import Any
 
+from . import datafile
 from .deps import NEGATIVE, SYSUSER, ElfFile, MappingResult, scan_payload
 from .deps.elf import version_key
 from .deps.tables import tables
@@ -62,19 +60,59 @@ class Report:
         self.findings.append(Finding(verdict, title, detail, fix))
 
 
+@dataclass(frozen=True, slots=True)
+class _Tool:
+    name: str
+    pattern: str
+    native: tuple[str, ...]  # mapping families where a scriptlet call is expected
+
+
+@dataclass(frozen=True, slots=True)
+class _CompatData:
+    """deps/data/compat.json, shape-checked once."""
+
+    tools: tuple[_Tool, ...]
+    interpreters: frozenset[str]
+    musl_alternatives: str
+    glibc_too_old: str
+    sysusers_fix: str
+    sysusers_dirs: tuple[str, ...]
+
+
 @cache
-def _data() -> dict[str, Any]:
-    text = resources.files("transpose.deps").joinpath("data/compat.json").read_text("utf-8")
-    loaded: dict[str, Any] = json.loads(text)
-    return loaded
+def _data() -> _CompatData:
+    where = "deps/data/compat.json"
+    raw = datafile.load("transpose.deps", "data/compat.json")
+    tools_raw = datafile.field(raw, "tools", where)
+    if not isinstance(tools_raw, list):
+        raise TransposeError(f"data file: {where} tools must be a list")
+    tools = []
+    for i, item in enumerate(tools_raw):
+        t = datafile.obj(item, f"{where} tools[{i}]")
+        tools.append(
+            _Tool(
+                datafile.text(datafile.field(t, "name", where), f"tools[{i}].name"),
+                datafile.text(datafile.field(t, "pattern", where), f"tools[{i}].pattern"),
+                tuple(datafile.texts(datafile.field(t, "native", where), f"tools[{i}].native")),
+            )
+        )
+    dirs = datafile.obj(datafile.field(raw, "sysusers_dirs", where), "sysusers_dirs")
+    return _CompatData(
+        tools=tuple(tools),
+        interpreters=frozenset(datafile.names(raw, "interpreters", where)),
+        musl_alternatives=datafile.text(raw.get("musl_alternatives"), "musl_alternatives"),
+        glibc_too_old=datafile.text(raw.get("glibc_too_old"), "glibc_too_old"),
+        sysusers_fix=datafile.text(raw.get("sysusers_fix"), "sysusers_fix"),
+        sysusers_dirs=tuple(datafile.texts(datafile.field(dirs, "paths", where), "paths")),
+    )
 
 
 @cache
 def _tool_patterns() -> list[tuple[str, re.Pattern[str], tuple[str, ...]]]:
     # A tool counts only as a command word: not part of a path, option or longer name.
     return [
-        (t["name"], re.compile(rf"(?<![\w./-]){t['pattern']}(?![\w./-])"), tuple(t["native"]))
-        for t in _data()["tools"]
+        (t.name, re.compile(rf"(?<![\w./-]){t.pattern}(?![\w./-])"), t.native)
+        for t in _data().tools
     ]
 
 
@@ -143,7 +181,7 @@ def _check_libc(report: Report, target: Distro, elves: list[ElfFile]) -> None:
             Verdict.RED,
             f"glibc binaries will not run on {target.label}",
             _short([e.path for e in glibc_bins]),
-            str(_data()["musl_alternatives"]),
+            _data().musl_alternatives,
         )
     if target.libc == "glibc" and musl_bins:
         report.add(
@@ -170,7 +208,7 @@ def _check_libc(report: Report, target: Distro, elves: list[ElfFile]) -> None:
             Verdict.RED,
             f"Needs glibc {top}, {target.label} has {target.glibc}",
             _short(too_new),
-            str(_data()["glibc_too_old"]),
+            _data().glibc_too_old,
         )
     else:
         report.add(Verdict.GREEN, f"Needs glibc {top}; {target.label} has {target.glibc}")
@@ -233,14 +271,13 @@ def _check_sysusers(report: Report, pkg: Package, mapping: list[MappingResult]) 
             accounts.setdefault(f"{hit[1]} {hit[2]}", None)
     if not accounts:
         return
-    dirs = tuple(str(d) for d in _data()["sysusers_dirs"]["paths"])
-    shipped = [f.path for f in pkg.files if f.path.startswith(dirs)]
+    shipped = [f.path for f in pkg.files if f.path.startswith(_data().sysusers_dirs)]
     where = f"Defined in {_short(shipped)}." if shipped else "No sysusers.d file is shipped."
     report.add(
         Verdict.YELLOW,
         f"Needs system {_short(list(accounts))}; the target will not create it",
         where,
-        str(_data()["sysusers_fix"]),
+        _data().sysusers_fix,
     )
 
 
@@ -258,7 +295,7 @@ def _interpreter(line: str) -> str:
 
 def _interpreters(pkg: Package) -> dict[str, list[str]]:
     """Interpreter -> payload files (and maintainer scripts) that need it."""
-    wanted = set(_data()["interpreters"]["names"])
+    wanted = _data().interpreters
     out: dict[str, list[str]] = {}
     if pkg.payload_root is not None:
         for entry in pkg.files:

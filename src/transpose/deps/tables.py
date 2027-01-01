@@ -10,12 +10,10 @@ name their sources.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from functools import cache
-from importlib import resources
-from typing import Any
 
+from .. import datafile
 from ..distros import Distro, all_distros
 from ..model import Format
 
@@ -47,14 +45,12 @@ class Tables:
         return name in self.essential.get(target.mapping, frozenset())
 
 
-def _load(name: str) -> dict[str, Any]:
-    text = resources.files("transpose.deps").joinpath(f"data/{name}").read_text("utf-8")
-    loaded: dict[str, Any] = json.loads(text)
-    return loaded
-
-
-def _public(section: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in section.items() if not k.startswith("_")}
+def _rows(value: object, where: str) -> dict[str, Row]:
+    """key -> {column -> [candidates]} (documentation keys skipped)."""
+    return {
+        key: datafile.list_map(row, f"{where}.{key}")
+        for key, row in datafile.public(datafile.obj(value, where)).items()
+    }
 
 
 def _override(commands: dict[str, Row], overrides: dict[str, Row]) -> dict[str, Row]:
@@ -72,15 +68,24 @@ def _override(commands: dict[str, Row], overrides: dict[str, Row]) -> dict[str, 
 
 @cache
 def tables() -> Tables:
-    data, rules = _load("sonames.json"), _load("rules.json")
+    data = datafile.load("transpose.deps", "data/sonames.json")
+    rules = datafile.load("transpose.deps", "data/rules.json")
+    r = "rules.json"
+
+    def sets(key: str) -> dict[str, frozenset[str]]:
+        return {k: frozenset(v) for k, v in datafile.list_map(rules.get(key), key).items()}
+
     return Tables(
-        sonames=data["sonames"],
-        commands=_override(data["commands"], _public(rules["command_overrides"])),
-        aliases=_public(rules["aliases"]),
-        drop_prefixes=tuple(rules["drop_prefixes"]["names"]),
-        drop_when_leaving={k: frozenset(v) for k, v in _public(rules["drop_when_leaving"]).items()},
-        other_upstream=frozenset(rules["other_upstream"]["names"]),
-        essential={k: frozenset(v) for k, v in _public(rules["essential"]).items()},
+        sonames=_rows(data.get("sonames"), "sonames.json sonames"),
+        commands=_override(
+            _rows(data.get("commands"), "sonames.json commands"),
+            _rows(rules.get("command_overrides"), "rules.json command_overrides"),
+        ),
+        aliases=datafile.text_map(rules.get("aliases"), "rules.json aliases"),
+        drop_prefixes=tuple(datafile.names(rules, "drop_prefixes", r)),
+        drop_when_leaving=sets("drop_when_leaving"),
+        other_upstream=frozenset(datafile.names(rules, "other_upstream", r)),
+        essential=sets("essential"),
     )
 
 

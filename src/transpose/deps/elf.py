@@ -14,7 +14,6 @@ symlinks are never followed and nothing is ever executed.
 
 from __future__ import annotations
 
-import json
 import mmap
 import os
 import stat
@@ -22,10 +21,10 @@ import struct
 from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import cache
-from importlib import resources
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import BinaryIO
 
+from .. import datafile
 from ..model import TransposeError
 
 MAGIC = b"\x7fELF"
@@ -74,34 +73,59 @@ class ElfInfo:
     @property
     def libc(self) -> str:
         """``"musl"``, ``"glibc"`` or ``""`` (static, or no libc evidence)."""
-        markers = _data()["libc"]
+        markers = _data().libc
         for name in ("musl", "glibc"):
-            m = markers[name]
-            if any(s in self.interp for s in m["interp_contains"]):
+            interp, needed = markers[name]
+            if any(s in self.interp for s in interp):
                 return name
-            if any(n.startswith(tuple(m["needed_prefix"])) for n in self.needed):
+            if any(n.startswith(needed) for n in self.needed):
                 return name
         return "glibc" if self.glibc else ""
 
 
+@dataclass(frozen=True, slots=True)
+class _ElfData:
+    """deps/data/elf.json, shape-checked once."""
+
+    machines: dict[str, dict[str, str]]  # e_machine -> "64le" ... -> arch
+    libc: dict[str, tuple[tuple[str, ...], tuple[str, ...]]]  # -> (interp_contains, needed_prefix)
+    device_dirs: tuple[str, ...]
+
+
 @cache
-def _data() -> dict[str, Any]:
-    text = resources.files("transpose.deps").joinpath("data/elf.json").read_text("utf-8")
-    loaded: dict[str, Any] = json.loads(text)
-    return loaded
+def _data() -> _ElfData:
+    where = "deps/data/elf.json"
+    raw = datafile.load("transpose.deps", "data/elf.json")
+    machines = {
+        key: datafile.text_map(
+            datafile.field(datafile.obj(entry, f"machines.{key}"), "arch", where),
+            f"machines.{key}.arch",
+        )
+        for key, entry in datafile.public(datafile.obj(raw.get("machines"), "machines")).items()
+    }
+    libc = {}
+    for name, entry in datafile.public(datafile.obj(raw.get("libc"), "libc")).items():
+        m = datafile.obj(entry, f"libc.{name}")
+        libc[name] = (
+            tuple(datafile.texts(m.get("interp_contains"), f"libc.{name}.interp_contains")),
+            tuple(datafile.texts(m.get("needed_prefix"), f"libc.{name}.needed_prefix")),
+        )
+    if not {"musl", "glibc"} <= libc.keys():
+        raise TransposeError(f"data file: {where} libc needs musl and glibc")
+    dirs = datafile.obj(raw.get("device_dirs"), "device_dirs")
+    return _ElfData(machines, libc, tuple(datafile.texts(dirs.get("dirs"), "device_dirs.dirs")))
 
 
 def device_dir(path: str) -> bool:
     """True when ``path`` lies in a firmware directory: ELF there is for a device, not the CPU."""
-    dirs: list[str] = _data()["device_dirs"]["dirs"]
-    return any(path.startswith(d.rstrip("/") + "/") for d in dirs)
+    return any(path.startswith(d.rstrip("/") + "/") for d in _data().device_dirs)
 
 
 def machine_arch(machine: int, bits: int, little_endian: bool) -> str:
-    entry = _data()["machines"].get(str(machine))
-    if entry is None:
+    arch = _data().machines.get(str(machine))
+    if arch is None:
         return ""
-    return str(entry["arch"].get(f"{bits}{'le' if little_endian else 'be'}", ""))
+    return arch.get(f"{bits}{'le' if little_endian else 'be'}", "")
 
 
 def version_key(text: str) -> tuple[int, ...]:
