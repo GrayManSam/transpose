@@ -1,0 +1,140 @@
+/* The transpose wizard. Flat, low-chrome dark layout from the First Chair console. */
+
+Screen { background: $background; }
+
+#title {
+    height: 1;
+    padding: 0 2;
+    color: $primary;
+    text-style: bold;
+}
+
+#stepbar {
+    height: 1;
+    padding: 0 2;
+    border-bottom: none;
+    background: $surface;
+}
+
+#body {
+    padding: 0 2;
+    height: 1fr;
+}
+
+.question { margin-top: 1; text-style: bold; height: auto; }
+.section { margin-top: 1; color: $secondary; height: auto; }
+.hint { color: $secondary; height: auto; margin-top: 1; }
+.label { color: $secondary; width: auto; height: 1; }
+
+#status { color: $primary; height: auto; }
+.keys { color: $secondary; height: 1; }
+
+.problem {
+    color: $error;
+    height: auto;
+    padding: 0 1;
+    border-left: thick $error;
+    margin-top: 1;
+}
+
+/* 1 File */
+#path { margin-top: 1; }
+#matches, #folder { color: $secondary; height: auto; }
+#tree {
+    height: 1fr;
+    min-height: 4;
+    background: $background;
+    border-left: thick $panel;
+    scrollbar-size-vertical: 1;
+}
+#tree:focus { border-left: thick $primary; }
+
+/* 2 Package */
+#card {
+    height: auto;
+    max-height: 1fr;
+    margin-top: 1;
+    padding: 0 1;
+    background: $surface;
+    border-left: thick $primary;
+}
+
+/* 3 Target */
+#host { color: $secondary; height: 1; }
+#targets {
+    height: 1fr;
+    background: $background;
+    border: none;
+    border-left: thick $panel;
+    scrollbar-size-vertical: 1;
+}
+#targets:focus { border-left: thick $primary; }
+#targets > .option-list--option-highlighted { background: $surface; color: $foreground; }
+#describe { color: $secondary; height: auto; margin-top: 1; }
+
+/* 4 Report */
+#report { height: 1fr; scrollbar-size-vertical: 1; }
+.verdict { margin-top: 1; padding: 0 1; text-style: bold; height: auto; }
+.verdict.green { color: $success; border-left: thick $success; }
+.verdict.yellow { color: $warning; border-left: thick $warning; }
+.verdict.red { color: $error; border-left: thick $error; }
+.verdict.none { color: $secondary; border-left: thick $panel; text-style: none; }
+.finding { height: auto; padding: 0 1; }
+.finding.green { color: $success; }
+.finding.yellow { color: $warning; }
+.finding.red { color: $error; }
+#mapping { height: auto; max-height: 12; background: $background; }
+
+#output {
+    height: auto;
+    border-top: solid $panel;
+    padding-top: 0;
+}
+#out-row { height: 1; }
+#out-dir { width: 1fr; }
+#will-write { height: auto; }
+#keep-scripts { height: 1; border: none; padding: 0; background: $background; }
+#actions { height: 1; }
+#actions Button {
+    border: none; height: 1; min-width: 12; padding: 0 2;
+    background: $panel; color: $foreground; text-style: none;
+}
+#actions Button:focus { background: $primary; color: $background; text-style: bold; }
+#actions Button.-disabled { color: $secondary; }
+
+/* 5 Done */
+#wrote { margin-top: 1; height: auto; }
+#command {
+    height: auto;
+    margin-top: 1;
+    padding: 0 1;
+    background: $surface;
+    border-left: thick $primary;
+}
+
+/* Dialogs, as in First Chair */
+ConfirmModal, HelpModal { align: center middle; background: $background 60%; }
+.modal-box {
+    width: 76;
+    max-width: 96%;
+    height: auto;
+    max-height: 90%;
+    background: $surface;
+    border: round $panel;
+    padding: 1 2;
+}
+.modal-title { text-style: bold; color: $primary; margin-bottom: 1; }
+.modal-body { color: $foreground; margin-bottom: 1; }
+.modal-text {
+    height: auto; max-height: 16; background: $background; padding: 0 1;
+    scrollbar-size-vertical: 1;
+}
+.modal-buttons { height: auto; align-horizontal: right; margin-top: 1; }
+.modal-buttons Button {
+    border: none; height: 1; min-width: 12; padding: 0 2; margin-left: 2;
+    background: $panel; color: $foreground; text-style: none;
+}
+.modal-buttons Button:focus { background: $primary; color: $background; text-style: bold; }
+.modal-hint { height: 1; margin-top: 1; color: $secondary; }
+
+.finding-more { height: auto; padding: 0 1 0 9; color: $foreground; }
