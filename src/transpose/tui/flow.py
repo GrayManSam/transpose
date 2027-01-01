@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-from .. import convert, distros
+from .. import aihelp, convert, distros
 from ..compat import Verdict
 from ..distros import Distro
 from ..formats import WriteOptions, readable, writable, writer_for
@@ -381,3 +381,20 @@ def explain(exc: BaseException, stage: str) -> Problem:
             "Go back (esc) and pick another target, or another output folder.",
         )
     return Problem(what, "transpose stopped unexpectedly.", "Go back (esc) and try again.")
+
+
+# ── AI help (SPEC 6b) ───────────────────────────────────────────────────────
+
+
+def needs_ai_help(plan: convert.Plan | None) -> bool:
+    return plan is not None and aihelp.needs_help(plan.report)
+
+
+def write_ai_help(plan: convert.Plan, out_dir: Path) -> tuple[Path, str]:
+    """Write the RED report's AI-help prompt into ``out_dir``; return the file
+    and the words that tell the person how to use it. Raises TransposeError
+    or OSError when the file cannot be written."""
+    if plan.report is None or not aihelp.needs_help(plan.report):
+        raise TransposeError("the report is not RED: transpose can handle this one itself")
+    path = aihelp.write_fix_prompt(plan.package, plan.report, out_dir, plan.source)
+    return path, f"Wrote  {path}\n\n{aihelp.how_to_use(path)}"

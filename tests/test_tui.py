@@ -630,6 +630,112 @@ def test_red_report_needs_confirmation_before_writing(
     drive(app, body)
 
 
+@pytest.fixture
+def red_prepare(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every check comes back RED against Alpine (glibc binary on musl)."""
+    real = convert.prepare
+
+    def red(path: Path, to: str, **kwargs: object) -> convert.Plan:
+        plan = real(path, to)
+        plan.report = Report(distros.get("alpine:3.21"))
+        plan.report.add(Verdict.RED, "glibc binary on a musl system", "usr/bin/hello", "gcompat")
+        return plan
+
+    monkeypatch.setattr(convert, "prepare", red)
+
+
+PROMPT_NAME = "hello-1.2.3.fix-for-alpine-3.21.md"
+
+
+def test_red_report_offers_ai_help(
+    pkg_dir: Path, pkg_file: Path, out_dir: Path, red_prepare: None
+) -> None:
+    app = make_app(pkg_dir, out_dir)
+
+    async def body(pilot: Pilot[int]) -> None:
+        await to_report(pilot, pkg_file)
+        button = app.screen.query_one("#ai-help", Button)
+        assert str(button.label) == "Get AI help" and inside(button.region)  # fits 80x24
+        await pilot.press("a")
+        await pilot.pause()
+        assert isinstance(app.screen, HelpModal)
+        shown = text(app)
+        prompt = out_dir / PROMPT_NAME
+        assert "AI help prompt written" in shown and str(prompt) in shown
+        assert 'claude "$(cat --' in shown
+        assert "glibc binary on a musl system" in prompt.read_text()
+        await pilot.press("escape")
+        await pilot.pause()
+        assert isinstance(app.screen, ReportScreen)
+        assert PROMPT_NAME in str(app.screen.query_one("#ai-help", Button).label)
+        assert not (out_dir / OUT_NAME).exists()  # asking for help writes no package
+
+    drive(app, body)
+
+
+def test_done_after_red_offers_ai_help_next_to_the_package(
+    pkg_dir: Path, pkg_file: Path, tmp_path: Path, red_prepare: None
+) -> None:
+    out_dir = tmp_path / "elsewhere"
+    app = make_app(pkg_dir, out_dir)
+
+    async def body(pilot: Pilot[int]) -> None:
+        await to_report(pilot, pkg_file)
+        await pilot.press("w", "y")
+        await settle(pilot)
+        assert isinstance(app.screen, DoneScreen)
+        assert "The report was RED" in text(app)
+        assert inside(app.screen.query_one("#ai-help", Button).region)  # fits 80x24
+        await pilot.click("#ai-help")
+        await pilot.pause()
+        assert isinstance(app.screen, HelpModal)
+        assert (out_dir / PROMPT_NAME).is_file() and (out_dir / OUT_NAME).is_file()
+
+    drive(app, body)
+
+
+def test_no_ai_help_unless_red(pkg_dir: Path, pkg_file: Path, out_dir: Path) -> None:
+    app = make_app(pkg_dir, out_dir)
+
+    async def body(pilot: Pilot[int]) -> None:
+        await to_report(pilot, pkg_file, "ubuntu:24.04")  # YELLOW
+        assert not app.screen.query("#ai-help")
+        await pilot.press("a")
+        await pilot.pause()
+        assert isinstance(app.screen, ReportScreen)
+        assert "Get AI help" not in text(app)
+
+    drive(app, body)
+    assert not out_dir.exists() or not list(out_dir.glob("*.fix-for-*"))
+
+
+def test_ai_help_that_cannot_be_written_says_why(
+    pkg_dir: Path, pkg_file: Path, tmp_path: Path, red_prepare: None
+) -> None:
+    blocker = tmp_path / "not-a-folder"
+    blocker.write_text("x")
+    app = make_app(pkg_dir, blocker)
+
+    async def body(pilot: Pilot[int]) -> None:
+        await to_report(pilot, pkg_file)
+        await pilot.press("a")
+        await pilot.pause()
+        assert isinstance(app.screen, HelpModal)
+        assert "Could not write the AI help prompt" in text(app)
+
+    drive(app, body)
+    assert blocker.read_text() == "x"
+
+
+def test_write_ai_help_refuses_a_plan_that_is_not_red(
+    pkg_dir: Path, pkg_file: Path, tmp_path: Path
+) -> None:
+    with convert.prepare(pkg_file, "ubuntu:24.04") as plan:
+        assert not flow.needs_ai_help(plan)
+        with pytest.raises(TransposeError, match="not RED"):
+            flow.write_ai_help(plan, tmp_path)
+
+
 def test_existing_file_is_not_replaced_without_asking(
     pkg_dir: Path, pkg_file: Path, out_dir: Path
 ) -> None:

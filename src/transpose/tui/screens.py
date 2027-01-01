@@ -36,7 +36,7 @@ from .. import convert
 from ..compat import Verdict
 from ..model import Package, TransposeError
 from . import flow
-from .widgets import ConfirmModal, PackageTree, PathInput, ProblemBox, StepBar
+from .widgets import ConfirmModal, HelpModal, PackageTree, PathInput, ProblemBox, StepBar
 
 if TYPE_CHECKING:
     from .app import WizardApp
@@ -80,6 +80,10 @@ class WizardScreen(Screen[None]):
             return None if self.wizard.working else True  # shown dimmed while busy
         if action == "typing_quit":
             return isinstance(self.focused, Input)
+        if action == "ai_help":
+            if not flow.needs_ai_help(self.wizard.state.plan):
+                return False
+            return None if self.wizard.working else True
         return True
 
     def action_back(self) -> None:
@@ -111,6 +115,35 @@ class WizardScreen(Screen[None]):
 
     def hold_controls(self, busy: bool) -> None:
         """Disable this step's controls while work runs (screens override)."""
+
+    # AI help on RED (SPEC 6b): Report and Done offer it, both write the same file.
+
+    def ai_help_dir(self) -> Path | None:
+        """Where the AI-help prompt goes: next to the output (screens override)."""
+        return None
+
+    def ai_help_button(self) -> ComposeResult:
+        if flow.needs_ai_help(self.wizard.state.plan):
+            yield Button("Get AI help", id="ai-help")
+
+    @on(Button.Pressed, "#ai-help")
+    def _ai_help_pressed(self, event: Button.Pressed) -> None:
+        self.action_ai_help()
+
+    def action_ai_help(self) -> None:
+        plan, out_dir = self.wizard.state.plan, self.ai_help_dir()
+        if plan is None or out_dir is None or self.wizard.working:
+            return
+        try:
+            path, how = flow.write_ai_help(plan, out_dir)
+        except (OSError, TransposeError) as e:
+            problem = flow.explain(e, "write")
+            self.app.push_screen(
+                HelpModal("Could not write the AI help prompt", f"{problem.why}\n\n{e}")
+            )
+            return
+        self.app.push_screen(HelpModal("AI help prompt written", how))
+        self.query_one("#ai-help", Button).label = f"AI help: {path.name}"
 
 
 # ── 1 File ───────────────────────────────────────────────────────────────────
@@ -407,12 +440,14 @@ written until you press w (or the Write button). Nothing is ever installed.
 
   w             write the file
   o             change the output folder (enter: back to Write)
+  a             RED only: write a prompt for an AI coding assistant
   tab           move: report, output folder, Write button
   esc           back to the targets (this check is discarded)"""
 
     BINDINGS = [
         Binding("w", "write", "Write"),
         Binding("o", "folder", "Output folder"),
+        Binding("a", "ai_help", "Get AI help"),
     ]
 
     def body(self) -> ComposeResult:
@@ -460,6 +495,7 @@ written until you press w (or the Write button). Nothing is ever installed.
             yield Static("", id="will-write", markup=False)
             with Horizontal(id="actions"):
                 yield Button("Write", id="write")
+                yield from self.ai_help_button()
             yield ProblemBox(id="problem")
             yield Static("", id="status", markup=False)
 
@@ -510,6 +546,9 @@ written until you press w (or the Write button). Nothing is ever installed.
         text = self.query_one("#out-dir", Input).value
         return flow.resolve_input(text or ".", self.wizard.start_dir)
 
+    def ai_help_dir(self) -> Path | None:
+        return self._out_dir()
+
     def _refresh_target(self) -> Path | None:
         plan = self.wizard.state.plan
         if plan is None:  # leaving: the check was discarded (start over, quit)
@@ -537,7 +576,7 @@ written until you press w (or the Write button). Nothing is ever installed.
         return super().check_action(action, parameters)
 
     def hold_controls(self, busy: bool) -> None:
-        for widget in self.query("#out-dir, #keep-scripts"):
+        for widget in self.query("#out-dir, #keep-scripts, #ai-help"):
             widget.disabled = busy
         self.query_one("#write", Button).disabled = busy
         if not busy:
@@ -662,12 +701,14 @@ report again first if it was YELLOW or RED.
 
   c      copy the install command (if the terminal allows)
   n      convert another package
+  a      RED only: write a prompt for an AI coding assistant
   esc    back to the report
   q      quit"""
 
     BINDINGS = [
         Binding("c", "copy", "Copy command"),
         Binding("n", "again", "Convert another"),
+        Binding("a", "ai_help", "Get AI help"),
     ]
 
     def body(self) -> ComposeResult:
@@ -686,6 +727,19 @@ report again first if it was YELLOW or RED.
         yield Static(
             "transpose installed nothing and ran no package scripts.", classes="hint", markup=False
         )
+        if flow.needs_ai_help(st.plan):
+            yield Static(
+                "The report was RED: repackaging alone cannot make it run there. An AI coding"
+                " assistant can help with the real fix.",
+                classes="hint",
+                markup=False,
+            )
+            with Horizontal(id="actions"):
+                yield from self.ai_help_button()
+
+    def ai_help_dir(self) -> Path | None:
+        written = self.wizard.state.written
+        return written.parent if written else None
 
     def action_copy(self) -> None:
         if self.command:
