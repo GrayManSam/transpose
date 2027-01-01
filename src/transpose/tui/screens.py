@@ -88,12 +88,12 @@ Step 1 of 5: choose the package file to convert.
 Type or paste a path in the box, or drag a file from your file manager into
 the terminal: the pasted path is cleaned up (quotes, file://, escapes).
 
-  tab          complete the path (again: move to the folder browser)
+  tab          complete the path (again: go to the browser)
   enter        open the file, or show that folder in the browser
   ↓ / tab      move to the folder browser
-  ↑ ↓ enter    in the browser: move, open a folder, choose a file
-  backspace    in the browser: up one folder
-  a            in the browser: show all files / package files only
+  ↑ ↓ enter    browser: move, open a folder, choose a file
+  backspace    browser: up one folder
+  a            browser: all files / package files only
 
 The browser shows .deb, .rpm, .apk, .pkg.tar.zst/.xz and .tar.gz/.tar.zst
 files by default. transpose still checks what a file really is by its
@@ -255,7 +255,7 @@ and tarball is a portable archive with install.sh for any distro.
 see the compatibility report, but nothing can be written.
 
   ↑ ↓ or j k   move
-  enter        check the package against this target (nothing is written)
+  enter        check against this target (nothing is written)
   esc          back to the package card"""
 
     BINDINGS = [
@@ -358,8 +358,8 @@ written until you press w (or the Write button). Nothing is ever installed.
 
   w             write the file
   o             change the output folder (enter: back to Write)
-  tab           move between the report, output folder and Write button
-  esc           back to choose another target (this check is discarded)"""
+  tab           move: report, output folder, Write button
+  esc           back to the targets (this check is discarded)"""
 
     BINDINGS = [
         Binding("w", "write", "Write"),
@@ -573,7 +573,7 @@ transpose never installs anything and never runs package scripts. To
 install the file, run the command shown yourself (it needs sudo). Read the
 report again first if it was YELLOW or RED.
 
-  c      copy the install command to the clipboard (if your terminal allows)
+  c      copy the install command (if the terminal allows)
   n      convert another package
   esc    back to the report
   q      quit"""

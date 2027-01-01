@@ -126,7 +126,7 @@ ConfirmModal, HelpModal { align: center middle; background: $background 60%; }
 .modal-title { text-style: bold; color: $primary; margin-bottom: 1; }
 .modal-body { color: $foreground; margin-bottom: 1; }
 .modal-text {
-    height: auto; max-height: 16; background: $background; padding: 0 1;
+    height: auto; max-height: 12; background: $background; padding: 0 1;
     scrollbar-size-vertical: 1;
 }
 .modal-buttons { height: auto; align-horizontal: right; margin-top: 1; }
