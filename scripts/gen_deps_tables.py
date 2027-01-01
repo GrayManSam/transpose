@@ -33,24 +33,64 @@ except ImportError:  # pragma: no cover
 RETRIEVED = "2027-01-01"
 DEB_LIBDIRS = ("lib/x86_64-linux-gnu", "usr/lib/x86_64-linux-gnu", "lib64", "lib", "usr/lib")
 
-# distro key -> (kind, [file names in CACHE_DIR], [urls])
+# distro key -> (kind, [file names in CACHE_DIR], [urls]). rpm urls are repo roots:
+# the primary metadata is the <data type="primary"> entry of repodata/repomd.xml.
+# RHEL columns come from AlmaLinux, a binary-compatible RHEL rebuild.
+_ALMA = "https://repo.almalinux.org/almalinux/{v}/{repo}/x86_64/os/"
 SOURCES: dict[str, tuple[str, list[str], list[str]]] = {
-    "debian:11": ("deb", ["debian-11.gz"], ["https://deb.debian.org/debian/dists/bullseye/main/Contents-amd64.gz"]),
-    "debian:12": ("deb", ["debian-12.gz"], ["https://deb.debian.org/debian/dists/bookworm/main/Contents-amd64.gz"]),
-    "debian:13": ("deb", ["debian-13.gz"], ["https://deb.debian.org/debian/dists/trixie/main/Contents-amd64.gz"]),
-    "ubuntu:20.04": ("deb", ["ubuntu-20.04.gz"], ["http://archive.ubuntu.com/ubuntu/dists/focal/Contents-amd64.gz"]),
-    "ubuntu:22.04": ("deb", ["ubuntu-22.04.gz"], ["http://archive.ubuntu.com/ubuntu/dists/jammy/Contents-amd64.gz"]),
-    "ubuntu:24.04": ("deb", ["ubuntu-24.04.gz"], ["http://archive.ubuntu.com/ubuntu/dists/noble/Contents-amd64.gz"]),
-    "fedora:41": ("rpm", ["fedora-41.primary.xml.gz"], ["https://archives.fedoraproject.org/pub/archive/fedora/linux/releases/41/Everything/x86_64/os/ (repodata primary)"]),
-    "fedora:42": ("rpm", ["fedora-42.primary.xml.zst"], ["https://archives.fedoraproject.org/pub/archive/fedora/linux/releases/42/Everything/x86_64/os/ (repodata primary)"]),
-    "fedora:43": ("rpm", ["fedora-43.primary.xml.zst"], ["https://dl.fedoraproject.org/pub/fedora/linux/releases/43/Everything/x86_64/os/ (repodata primary)"]),
-    "rhel:8": ("rpm", ["rhel-8-baseos.primary.xml.gz", "rhel-8-appstream.primary.xml.gz"], ["https://repo.almalinux.org/almalinux/8/{BaseOS,AppStream}/x86_64/os/ (repodata primary; AlmaLinux as the RHEL 8 rebuild)"]),
-    "rhel:9": ("rpm", ["rhel-9-baseos.primary.xml.gz", "rhel-9-appstream.primary.xml.gz"], ["https://repo.almalinux.org/almalinux/9/{BaseOS,AppStream}/x86_64/os/ (repodata primary; AlmaLinux as the RHEL 9 rebuild)"]),
-    "rhel:10": ("rpm", ["rhel-10-baseos.primary.xml.gz", "rhel-10-appstream.primary.xml.gz"], ["https://repo.almalinux.org/almalinux/10/{BaseOS,AppStream}/x86_64/os/ (repodata primary; AlmaLinux as the RHEL 10 rebuild)"]),
-    "opensuse:tumbleweed": ("rpm", ["suse-tw.primary.xml.zst"], ["https://download.opensuse.org/tumbleweed/repo/oss/ (repodata primary)"]),
-    "arch:rolling": ("arch", ["arch-core.files.tar.gz", "arch-extra.files.tar.gz"], ["https://geo.mirror.pkgbuild.com/{core,extra}/os/x86_64/{core,extra}.files.tar.gz"]),
-    "alpine:3.20": ("apk", ["alpine-3.20-main.tar.gz", "alpine-3.20-community.tar.gz"], ["https://dl-cdn.alpinelinux.org/alpine/v3.20/{main,community}/x86_64/APKINDEX.tar.gz"]),
-    "alpine:3.21": ("apk", ["alpine-3.21-main.tar.gz", "alpine-3.21-community.tar.gz"], ["https://dl-cdn.alpinelinux.org/alpine/v3.21/{main,community}/x86_64/APKINDEX.tar.gz"]),
+    "debian:11": ("deb", ["debian-11.gz"], [
+        "https://deb.debian.org/debian/dists/bullseye/main/Contents-amd64.gz",
+    ]),
+    "debian:12": ("deb", ["debian-12.gz"], [
+        "https://deb.debian.org/debian/dists/bookworm/main/Contents-amd64.gz",
+    ]),
+    "debian:13": ("deb", ["debian-13.gz"], [
+        "https://deb.debian.org/debian/dists/trixie/main/Contents-amd64.gz",
+    ]),
+    "ubuntu:20.04": ("deb", ["ubuntu-20.04.gz"], [
+        "http://archive.ubuntu.com/ubuntu/dists/focal/Contents-amd64.gz",
+    ]),
+    "ubuntu:22.04": ("deb", ["ubuntu-22.04.gz"], [
+        "http://archive.ubuntu.com/ubuntu/dists/jammy/Contents-amd64.gz",
+    ]),
+    "ubuntu:24.04": ("deb", ["ubuntu-24.04.gz"], [
+        "http://archive.ubuntu.com/ubuntu/dists/noble/Contents-amd64.gz",
+    ]),
+    "fedora:41": ("rpm", ["fedora-41.primary.xml.gz"], [
+        "https://archives.fedoraproject.org/pub/archive/fedora/linux/releases/41/Everything/x86_64/os/",
+    ]),
+    "fedora:42": ("rpm", ["fedora-42.primary.xml.zst"], [
+        "https://archives.fedoraproject.org/pub/archive/fedora/linux/releases/42/Everything/x86_64/os/",
+    ]),
+    "fedora:43": ("rpm", ["fedora-43.primary.xml.zst"], [
+        "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/Everything/x86_64/os/",
+    ]),
+    **{
+        f"rhel:{v}": (
+            "rpm",
+            [f"rhel-{v}-baseos.primary.xml.gz", f"rhel-{v}-appstream.primary.xml.gz"],
+            [_ALMA.format(v=v, repo="BaseOS"), _ALMA.format(v=v, repo="AppStream")],
+        )
+        for v in (8, 9, 10)
+    },
+    "opensuse:tumbleweed": ("rpm", ["suse-tw.primary.xml.zst"], [
+        "https://download.opensuse.org/tumbleweed/repo/oss/",
+    ]),
+    "arch:rolling": ("arch", ["arch-core.files.tar.gz", "arch-extra.files.tar.gz"], [
+        "https://geo.mirror.pkgbuild.com/core/os/x86_64/core.files.tar.gz",
+        "https://geo.mirror.pkgbuild.com/extra/os/x86_64/extra.files.tar.gz",
+    ]),
+    **{
+        f"alpine:{v}": (
+            "apk",
+            [f"alpine-{v}-main.tar.gz", f"alpine-{v}-community.tar.gz"],
+            [
+                f"https://dl-cdn.alpinelinux.org/alpine/v{v}/{repo}/x86_64/APKINDEX.tar.gz"
+                for repo in ("main", "community")
+            ],
+        )
+        for v in ("3.20", "3.21")
+    },
 }  # fmt: skip
 # The column a family falls back to; other distros of the family store only differences.
 REFERENCE = {
