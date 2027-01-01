@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__, convert, deps, distros
+from . import __version__, aihelp, convert, deps, distros
 from .compat import Verdict
 from .formats import readable, writable
 from .model import TransposeError
@@ -86,6 +86,22 @@ def _plan_json(plan: convert.Plan, written: Path | None, blocked: bool) -> dict[
     }
 
 
+def _ai_help(plan: convert.Plan, out_dir: Path) -> Path | None:
+    """On RED, write the AI-help prompt next to the output (SPEC 6b).
+
+    A prompt that cannot be written is a warning, never a reason to lose the
+    report or the package.
+    """
+    report = plan.report
+    if report is None or not aihelp.needs_help(report):
+        return None
+    try:
+        return aihelp.write_fix_prompt(plan.package, report, out_dir, plan.source)
+    except (OSError, TransposeError) as e:
+        print(f"transpose: could not write the AI help prompt: {e}", file=sys.stderr)
+        return None
+
+
 def _cmd_convert(a: argparse.Namespace) -> int:
     overrides = deps.Overrides.parse(a.map, a.drop_dep)
     with convert.prepare(a.package, a.to, overrides=overrides) as plan:
@@ -98,9 +114,13 @@ def _cmd_convert(a: argparse.Namespace) -> int:
                     out = plan.write(a.out, keep_scripts=not a.no_scripts)
                 except TransposeError as e:
                     error, code = str(e), EXIT_ERROR
+            prompt = _ai_help(plan, a.out)
             doc = _plan_json(plan, out, blocked)
             doc["error"] = error
+            doc["ai_help"] = str(prompt) if prompt else None
             print(json.dumps(doc, indent=2))
+            if prompt:  # stdout stays pure JSON
+                print(aihelp.how_to_use(prompt), file=sys.stderr)
             return code
         if plan.report:
             print(f"Target {plan.report.target.label}: {plan.report.verdict.value.upper()}")
@@ -110,6 +130,9 @@ def _cmd_convert(a: argparse.Namespace) -> int:
                     print(f"      {f.detail}")
                 if f.fix:
                     print(f"      -> {f.fix}")
+            if prompt := _ai_help(plan, a.out):
+                print(f"Repackaging alone cannot fix this. AI help prompt: {prompt}")
+                print(aihelp.how_to_use(prompt))
             if red and not a.force:
                 print("Not written: the report is red. Use --force to write anyway.")
                 return EXIT_RED

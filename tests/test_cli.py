@@ -6,10 +6,18 @@ from pathlib import Path
 import pytest
 
 from tests.test_deps_elfgen import build_elf
-from transpose import cli, convert
+from transpose import aihelp, cli, convert
 from transpose.formats import WriteOptions
 from transpose.formats.tarball import WRITER
 from transpose.model import Dependency, FileEntry, FileKind, Package, Relation
+
+
+@pytest.fixture(autouse=True)
+def _out_in_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """-o defaults to the working directory: keep every output inside tmp_path."""
+    out = tmp_path / "cwd"
+    out.mkdir()
+    monkeypatch.chdir(out)
 
 
 @pytest.fixture
@@ -55,6 +63,11 @@ def test_red_report_blocks_writing(
     assert "Target Ubuntu 20.04 LTS: RED" in out
     assert "[red] Needs glibc 2.38, Ubuntu 20.04 LTS has 2.31" in out
     assert "Not written" in out
+    prompt = Path.cwd() / "app-1.0.fix-for-ubuntu-20.04.md"
+    assert f"AI help prompt: {prompt}" in out
+    assert aihelp.how_to_use(prompt) in out
+    text = prompt.read_text()
+    assert "Needs glibc 2.38, Ubuntu 20.04 LTS has 2.31" in text and "BEGIN PACKAGE DATA" in text
 
 
 def test_json_report_with_overrides(
@@ -66,6 +79,8 @@ def test_json_report_with_overrides(
     doc = json.loads(capsys.readouterr().out)
     assert code == cli.EXIT_RED
     assert doc["verdict"] == "red" and doc["blocked"] is True and doc["written"] is None
+    assert doc["ai_help"] == str(Path.cwd() / "app-1.0.fix-for-ubuntu-20.04.md")
+    assert Path(doc["ai_help"]).is_file()
     assert doc["target"] == "ubuntu:20.04" and doc["source_format"] == "tarball"
     rows = {m["source"]: m for m in doc["mapping"]}
     assert rows["debconf"] == {
@@ -115,3 +130,51 @@ def test_bad_map_is_a_clean_error(
     code = cli.main(["convert", str(glibc238_tarball), "--to", "fedora:43", "--map", "nope"])
     assert code == cli.EXIT_ERROR
     assert "--map wants OLD=NEW" in capsys.readouterr().err
+
+
+def test_forced_red_writes_package_and_ai_help(
+    glibc238_tarball: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out_dir = tmp_path / "out"
+    argv = ["convert", str(glibc238_tarball), "--to", "ubuntu:20.04", "-o", str(out_dir)]
+    code = cli.main([*argv, "--force"])
+    out = capsys.readouterr().out
+    prompt = out_dir / "app-1.0.fix-for-ubuntu-20.04.md"
+    assert code == cli.EXIT_OK and prompt.is_file()
+    assert aihelp.how_to_use(prompt) in out
+    assert f"Wrote {out_dir / 'app_1.0-1_amd64.deb'}" in out
+
+
+def test_json_forced_red_keeps_stdout_pure_json(
+    glibc238_tarball: Path, fake_write: list[Package], capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = ["convert", str(glibc238_tarball), "--to", "ubuntu:20.04", "--json", "--force"]
+    assert cli.main(argv) == cli.EXIT_OK
+    cap = capsys.readouterr()
+    doc = json.loads(cap.out)
+    assert doc["ai_help"] and doc["written"]
+    assert aihelp.how_to_use(Path(doc["ai_help"])) in cap.err
+
+
+def test_no_ai_help_when_not_red(
+    glibc238_tarball: Path, fake_write: list[Package], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["convert", str(glibc238_tarball), "--to", "fedora:43", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["ai_help"] is None
+    assert not list(Path.cwd().glob("*.fix-for-*"))
+
+
+def test_ai_help_write_failure_is_a_warning(
+    glibc238_tarball: Path,
+    fake_write: list[Package],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def broken(*args: object, **kwargs: object) -> Path:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(aihelp, "write_fix_prompt", broken)
+    code = cli.main(["convert", str(glibc238_tarball), "--to", "ubuntu:20.04"])
+    cap = capsys.readouterr()
+    assert code == cli.EXIT_RED and "Not written" in cap.out
+    assert "could not write the AI help prompt" in cap.err
