@@ -14,6 +14,17 @@ Legend: [x] done · [~] in progress · [ ] open. Units are defined in docs/SPEC.
 - [ ] Verify every glibc version in distros.json against the official container image (`ldd --version`)
 - [ ] Add openSUSE Leap, Fedora rawhide, Ubuntu interim releases once verified
 
+## AI help for RED results
+- [x] `aihelp`: prompt file with package, target, findings and safe-work rules (+ tests)
+- [ ] CLI: write the prompt file on RED and print how to use it
+- [ ] Wizard: "Get AI help" on the Report and Done screens for RED
+
+## Releases
+- [x] Tag-triggered GitHub release with wheel + sdist (`.github/workflows/release.yml`)
+- [x] v0.0.1a — core
+- [ ] v0.0.2a — formats, dependency mapping, wizard (agent build run 2027-01-01-transpose-v002)
+- [ ] PyPI: owner sets up a trusted publisher for `transpose-pkg` on pypi.org (no API tokens)
+
 ## U1 deb
 - [ ] Reader (gz/xz/zst members, relations, conffiles, scripts)
 - [ ] Writer (control, md5sums, conffiles, dpkg-deb accepts it)

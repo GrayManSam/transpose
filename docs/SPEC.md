@@ -134,6 +134,15 @@ Acceptance:
 7. Matches the First Chair / Boxseat family look (calm dark theme, same key hints).
 8. Pilot tests drive the whole flow with the tarball format and the error paths.
 
+## 6b. When transpose cannot fix it (AI help) — owner decision 2027-01-01
+
+A RED report means repackaging alone cannot make the software run (glibc too new, glibc vs musl,
+wrong CPU, ...). For every RED result transpose writes `<name>-<version>.fix-for-<target>.md`
+next to the output (`transpose.aihelp`): a self-contained prompt with the package facts, the
+target, every RED and YELLOW finding and safe-work rules, and tells the user they can paste it
+into an AI coding assistant or run `claude "$(cat FILE)"`. transpose never calls an AI service
+itself. Wiring: CLI `convert` (after integration), wizard Report/Done screens (U5 follow-up).
+
 ## 7. Integration and QA (after all units merge)
 
 - `tests/test_matrix.py`: every readable × writable pair round-trips `sample_package`.
