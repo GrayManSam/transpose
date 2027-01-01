@@ -297,6 +297,35 @@ def test_truncated_and_oversized(tmp_path: Path) -> None:
         READER.read(_write(tmp_path, bytes(huge)), tmp_path / "c")
 
 
+def test_huge_file_count_is_refused_before_decoding() -> None:
+    # 16 MiB of NULs: every claimed string is empty, so the old code built
+    # columns of millions of entries before it looked at a single path
+    data = b"\x00" * (16 * 1024**2)
+    n = len(data)
+    index = {
+        tag: (rpmfmt.T_STRING_ARRAY, 0, n)
+        for tag in (rpmfmt.TAG_OLDFILENAMES, rpmfmt.TAG_FILEUSERNAME, rpmfmt.TAG_FILELINKTOS)
+    }
+    with pytest.raises(UnsafePackageError, match="claims"):
+        rpmfmt._header_files(rpmfmt._Header(index, data))
+
+
+def test_column_count_is_checked_before_decoding() -> None:
+    data = b"/a\x00/b\x00" + b"\x00" * 400_000
+    index = {
+        rpmfmt.TAG_OLDFILENAMES: (rpmfmt.T_STRING_ARRAY, 0, 2),
+        rpmfmt.TAG_FILEUSERNAME: (rpmfmt.T_STRING_ARRAY, 6, 400_000),
+    }
+    with pytest.raises(UnsafePackageError, match="has 400000 of 2 values"):
+        rpmfmt._header_files(rpmfmt._Header(index, data))
+
+
+def test_more_strings_than_bytes_is_refused() -> None:
+    h = rpmfmt._Header({rpmfmt.TAG_OLDFILENAMES: (rpmfmt.T_STRING_ARRAY, 0, 10)}, b"/a\x00")
+    with pytest.raises(TransposeError, match="more strings"):
+        h.strings(rpmfmt.TAG_OLDFILENAMES)
+
+
 def test_payload_size_mismatch(tmp_path: Path) -> None:
     blob = _rpm([("/opt/ok", 0o100644, "")], _newc("./opt/ok", 0o100644, b"toolong"))
     with pytest.raises(UnsafePackageError, match="size"):

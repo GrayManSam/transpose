@@ -42,7 +42,7 @@ from dataclasses import dataclass, field
 from functools import cache
 from importlib import resources
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, Any, cast
 
 from .. import distros, safety
 from ..model import (
@@ -169,6 +169,11 @@ class _Header:
     def has(self, tag: int) -> bool:
         return tag in self.index
 
+    def count(self, tag: int) -> int:
+        """How many values the index claims for ``tag`` (0 when absent)."""
+        entry = self.index.get(tag)
+        return entry[2] if entry else 0
+
     def strings(self, tag: int) -> list[str]:
         entry = self.index.get(tag)
         if entry is None:
@@ -178,6 +183,8 @@ class _Header:
             raise TransposeError(f"rpm header tag {tag} is not a string (type {typ})")
         if typ == T_STRING and count != 1:
             raise TransposeError(f"rpm header tag {tag}: STRING with count {count}")
+        if count > len(self.data) - off:  # each string takes at least its NUL
+            raise TransposeError(f"rpm header tag {tag}: more strings than the header holds")
         out: list[str] = []
         pos = off
         for _ in range(count):
@@ -287,8 +294,7 @@ def _decompressed(fh: IO[bytes]) -> IO[bytes]:
     head = fh.read(6)
     fh.seek(start)
     if head.startswith(b"\x1f\x8b"):
-        gz: IO[bytes] = gzip.GzipFile(fileobj=fh, mode="rb")  # type: ignore[assignment]
-        return gz
+        return cast(IO[bytes], gzip.GzipFile(fileobj=fh, mode="rb"))
     if head.startswith(ZSTD_MAGIC):
         return zstd_open(fh)
     if head.startswith(b"\xfd7zXZ\x00") or head.startswith(b"\x5d\x00\x00"):
@@ -321,58 +327,72 @@ class _HFile:
 
 
 def _header_files(h: _Header) -> list[_HFile]:
+    # Refuse a huge file list from its index count alone, before any column is
+    # decoded: every column costs one Python object per claimed entry.
+    name_tag = TAG_BASENAMES if h.has(TAG_BASENAMES) else TAG_OLDFILENAMES
+    n = h.count(name_tag)
+    if n > safety.DEFAULT_MAX_ENTRIES:
+        raise UnsafePackageError(f"rpm file list claims {n} files; refusing")
     if h.has(TAG_BASENAMES):
+        if h.count(TAG_DIRNAMES) > n:
+            raise UnsafePackageError("rpm file list: more directory names than files")
         base = h.strings(TAG_BASENAMES)
         dirs = h.strings(TAG_DIRNAMES)
         idx = h.ints(TAG_DIRINDEXES)
         if len(idx) != len(base) or any(i >= len(dirs) for i in idx):
             raise UnsafePackageError("rpm file list: dirindexes do not match basenames")
-        paths = [dirs[i] + b for i, b in zip(idx, base, strict=True)]
+        raw_paths = [dirs[i] + b for i, b in zip(idx, base, strict=True)]
     else:
-        paths = h.strings(TAG_OLDFILENAMES)
-    n = len(paths)
-
-    def column(tag: int, default: Any, *, strings: bool = False) -> list[Any]:
-        values: list[Any] = h.strings(tag) if strings else h.ints(tag)
-        if not values:
-            return [default] * n
-        if len(values) != n:
-            raise UnsafePackageError(f"rpm file list: tag {tag} has {len(values)} of {n} values")
-        return values
-
-    sizes = column(TAG_LONGFILESIZES if h.has(TAG_LONGFILESIZES) else TAG_FILESIZES, 0)
-    modes = column(TAG_FILEMODES, 0o100644)
-    owners = column(TAG_FILEUSERNAME, "root", strings=True)
-    groups = column(TAG_FILEGROUPNAME, "root", strings=True)
-    links = column(TAG_FILELINKTOS, "", strings=True)
-    flags = column(TAG_FILEFLAGS, 0)
-    mtimes = column(TAG_FILEMTIMES, 0)
-    devices = column(TAG_FILEDEVICES, 0)
-    # without inode data nothing can be a hard link: give every file its own
-    inodes = column(TAG_FILEINODES, 0) if h.has(TAG_FILEINODES) else list(range(1, n + 1))
-    caps = column(TAG_FILECAPS, "", strings=True)
-    out: list[_HFile] = []
+        raw_paths = h.strings(TAG_OLDFILENAMES)
+    paths: list[str] = []
     seen: set[str] = set()
-    for i, raw in enumerate(paths):
+    for raw in raw_paths:
         path = safety.normalize_member(raw)
         if path == "/" or path in seen:
             raise UnsafePackageError(f"rpm file list: bad or duplicate path {raw!r}")
         seen.add(path)
-        out.append(
-            _HFile(
-                path=path,
-                mode=modes[i] & 0xFFFF,
-                size=sizes[i],
-                owner=owners[i] or "root",
-                group=groups[i] or "root",
-                link=links[i],
-                flags=flags[i],
-                mtime=mtimes[i],
-                inode=(devices[i], inodes[i]),
-                caps=caps[i],
-            )
+        paths.append(path)
+
+    def check(tag: int) -> bool:
+        """Whether ``tag`` is present; if so it must hold one value per file."""
+        if not h.has(tag):
+            return False
+        if (got := h.count(tag)) != n:
+            raise UnsafePackageError(f"rpm file list: tag {tag} has {got} of {n} values")
+        return True
+
+    def ints(tag: int, default: int) -> list[int]:
+        return h.ints(tag) if check(tag) else [default] * n
+
+    def strs(tag: int, default: str) -> list[str]:
+        return h.strings(tag) if check(tag) else [default] * n
+
+    sizes = ints(TAG_LONGFILESIZES if h.has(TAG_LONGFILESIZES) else TAG_FILESIZES, 0)
+    modes = ints(TAG_FILEMODES, 0o100644)
+    owners = strs(TAG_FILEUSERNAME, "root")
+    groups = strs(TAG_FILEGROUPNAME, "root")
+    links = strs(TAG_FILELINKTOS, "")
+    flags = ints(TAG_FILEFLAGS, 0)
+    mtimes = ints(TAG_FILEMTIMES, 0)
+    devices = ints(TAG_FILEDEVICES, 0)
+    # without inode data nothing can be a hard link: give every file its own
+    inodes = ints(TAG_FILEINODES, 0) if h.has(TAG_FILEINODES) else list(range(1, n + 1))
+    caps = strs(TAG_FILECAPS, "")
+    return [
+        _HFile(
+            path=path,
+            mode=modes[i] & 0xFFFF,
+            size=sizes[i],
+            owner=owners[i] or "root",
+            group=groups[i] or "root",
+            link=links[i],
+            flags=flags[i],
+            mtime=mtimes[i],
+            inode=(devices[i], inodes[i]),
+            caps=caps[i],
         )
-    return out
+        for i, path in enumerate(paths)
+    ]
 
 
 def _cpio_entries(
