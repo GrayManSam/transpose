@@ -24,7 +24,9 @@ from transpose.formats.apk import (
     WRITER,
     apk_release,
     apk_version,
+    _pkginfo,
     format_dep,
+    negative_dep,
     parse_dep,
     valid_version,
 )
@@ -523,3 +525,20 @@ def test_large_payload_is_streamed(tmp_path: Path) -> None:
     assert (tmp_path / "stage" / "root" / "usr" / "big").read_bytes() == blob
     assert f"size = {len(blob)}" in _pkginfo_lines(out)
     assert [f.path for f in back.files] == ["/usr", "/usr/big"]
+
+
+def test_obsoletes_become_replaces_and_a_conflict(sample_package: Package) -> None:
+    sample_package.source_format = Format.RPM
+    sample_package.relations[Relation.REPLACES] = [Dependency("fixture-legacy", "<=", "1.9")]
+    lines = _pkginfo(sample_package, "1.2.3-r1", 0, 0, {}, []).splitlines()
+    assert "replaces = fixture-legacy<=1.9" in lines
+    assert "depend = !fixture-legacy<=1.9" in lines
+
+
+def test_unrepresentable_negative_bound_is_left_out_not_widened() -> None:
+    notes: list[str] = []
+    assert negative_dep(Dependency("demo", "<", "bad"), notes, conflict=True) is None
+    assert negative_dep(Dependency("demo", "<", "bad"), notes) is None
+    assert negative_dep(Dependency("demo", "<", "2.0"), notes, conflict=True) == "!demo<2.0"
+    assert negative_dep(Dependency("demo"), notes, conflict=True) == "!demo"
+    assert len(notes) == 2 and "not widened" in notes[0]

@@ -787,3 +787,20 @@ def test_rpm_group_is_not_written_as_section(sample_package: Package, tmp_path: 
     out = WRITER.write(sample_package, WriteOptions(out_dir=tmp_path))
     assert "Section:" not in _control_text(out)
     assert any("'Applications/System' is not a Debian section" in n for n in sample_package.notes)
+
+
+@pytest.mark.parametrize("source", [Format.RPM, Format.ARCH])
+def test_obsoletes_become_replaces_and_breaks(sample_package: Package, source: Format) -> None:
+    sample_package.source_format = source
+    sample_package.relations[Relation.REPLACES] = [Dependency("fixture-legacy", "<=", "1.9")]
+    notes: list[str] = []
+    control = WRITER.control_text(sample_package, 1, notes)
+    assert "Replaces: fixture-legacy (<= 1.9)\n" in control
+    assert "Breaks: fixture-legacy (<= 1.9)\n" in control
+    assert any("also written as Breaks" in n for n in notes)
+
+
+def test_deb_replaces_stay_alone_from_deb(sample_package: Package) -> None:
+    sample_package.source_format = Format.DEB
+    sample_package.relations[Relation.REPLACES] = [Dependency("old", "<", "2")]
+    assert "Breaks:" not in WRITER.control_text(sample_package, 1, [])

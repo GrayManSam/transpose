@@ -64,7 +64,7 @@ from .arch import (
     stage_payload,
 )
 from .base import WriteOptions
-from .deb import dpkg_phases
+from .deb import OBSOLETING, dpkg_phases
 
 GZIP_MAGIC = b"\x1f\x8b"
 ADB_MAGIC = b"ADB"  # apk v3 container
@@ -167,6 +167,15 @@ def _dep_version(v: str) -> str | None:
     _epoch, ver, rel = split_full_version(v)
     candidates = [v, f"{ver}-r{rel}" if rel.isdigit() else ver, ver]
     return next((c for c in candidates if c and valid_version(c)), None)
+
+
+def negative_dep(d: Dependency, notes: list[str], *, conflict: bool = False) -> str | None:
+    """A conflict or replaces: one whose bound apk cannot spell is left out, since
+    dropping the bound would make it cover every version (deps/__init__.py policy)."""
+    if d.op and _dep_version(d.version) is None:
+        notes.append(f"{d}: {d.version!r} is not an apk version; left out, not widened")
+        return None
+    return format_dep(d, notes, conflict=conflict)
 
 
 def format_dep(d: Dependency, notes: list[str], *, conflict: bool = False) -> str:
@@ -605,15 +614,20 @@ def _pkginfo(
         lines.append(f"license = {pkg.license}")
     else:
         notes.append("no license recorded; .PKGINFO has no license line")
-    for d in first_choice(rel.get(Relation.REPLACES, []), "replaces", notes):
-        lines.append(f"replaces = {format_dep(d, notes)}")
+    replaces = first_choice(rel.get(Relation.REPLACES, []), "replaces", notes)
+    lines += [f"replaces = {t}" for d in replaces if (t := negative_dep(d, notes))]
     needs = first_choice(rel.get(Relation.DEPENDS, []), "depend", notes)
     depends = [format_dep(d, notes) for d in needs]
     conflicts = first_choice(rel.get(Relation.CONFLICTS, []), "depend", notes)
     breaks = first_choice(rel.get(Relation.BREAKS, []), "depend", notes)
     if breaks:
         notes.append("Breaks has no apk equivalent; written as a conflict (!name)")
-    depends += [format_dep(d, notes, conflict=True) for d in conflicts + breaks]
+    # rpm Obsoletes / pacman replaces remove the old package; apk's replaces only
+    # lets files be taken over, so a conflict does the removing
+    if pkg.source_format in OBSOLETING:
+        named = {d.name for d in conflicts + breaks}
+        breaks = [*breaks, *(d for d in replaces if d.name not in named)]
+    depends += [t for d in conflicts + breaks if (t := negative_dep(d, notes, conflict=True))]
     # abuild adds /bin/sh when a script starts with #!/bin/sh and nothing provides it yet
     sh_script = any(shebang(t).split(" ")[0] == "/bin/sh" for t in scripts.values())
     if sh_script and not {d.name for d in needs} & {"/bin/sh", "busybox"}:

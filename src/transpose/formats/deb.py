@@ -994,6 +994,26 @@ def _ar_header(name: str, size: int, mtime: int) -> bytes:
     return hdr
 
 
+# rpm Obsoletes and pacman replaces remove the old package; dpkg does that only
+# when Replaces comes with Breaks or Conflicts (Debian Policy 7.6.2).
+OBSOLETING = (Format.RPM, Format.ARCH)
+
+
+def _obsoletes_break(pkg: Package, notes: list[str]) -> dict[Relation, list[Dependency]]:
+    rels = dict(pkg.relations)
+    if pkg.source_format not in OBSOLETING:
+        return rels
+    have = {d.name for r in (Relation.BREAKS, Relation.CONFLICTS) for d in rels.get(r, [])}
+    extra = [d for d in rels.get(Relation.REPLACES, []) if d.name not in have]
+    if extra:
+        rels[Relation.BREAKS] = [*rels.get(Relation.BREAKS, []), *extra]
+        notes.append(
+            "Replaces " + ", ".join(str(d) for d in extra) + " also written as Breaks, so dpkg "
+            "removes the replaced package as the source package manager would"
+        )
+    return rels
+
+
 def _root_owned(pkg: Package, notes: list[str]) -> Package:
     others = sorted(f.path for f in pkg.files if (f.owner, f.group) != ("root", "root"))
     if others:
@@ -1086,8 +1106,9 @@ class DebWriter:
         else:
             notes.append("no maintainer known: Maintainer field left out")
         fields.append(("Installed-Size", str(installed_kib)))
+        relations = _obsoletes_break(pkg, notes)
         for field, rel in _WRITE_RELATIONS:
-            text = format_relations(pkg.relations.get(rel, []), rel, field, notes)
+            text = format_relations(relations.get(rel, []), rel, field, notes)
             if text:
                 fields.append((field, text))
         section = debian_section(pkg.group)
