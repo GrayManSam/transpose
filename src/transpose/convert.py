@@ -67,7 +67,17 @@ def resolve_target(to: str) -> tuple[Format, Distro | None]:
     return fmt, distros.default_for(fmt)
 
 
-def prepare(path: Path, to: str, *, work_dir: Path | None = None) -> Plan:
+def prepare(
+    path: Path,
+    to: str,
+    *,
+    work_dir: Path | None = None,
+    overrides: deps.Overrides | None = None,
+) -> Plan:
+    """Read ``path``, map its dependencies for ``to`` and assess it; nothing is written.
+
+    ``overrides`` carries the user's --map / --drop-dep corrections.
+    """
     if not path.is_file():
         raise TransposeError(f"{path}: no such file")
     target_format, target = resolve_target(to)
@@ -76,7 +86,7 @@ def prepare(path: Path, to: str, *, work_dir: Path | None = None) -> Plan:
     try:
         pkg = reader_for(source_format).read(path, staging / "root")
         pkg.source_format = source_format
-        mapping = deps.map_relations(pkg, target) if target else []
+        mapping = deps.map_relations(pkg, target, overrides) if target else []
         report = compat.assess(pkg, target, mapping) if target else None
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
