@@ -533,8 +533,13 @@ written until you press w (or the Write button). Nothing is ever installed.
                 classes=f"finding {f.verdict.value}",
                 markup=False,
             )
+            cli = flow.cli_only_fix(plan, f.fix) if plan and f.fix else ""
             more = "\n".join(
-                [*([f.detail] if f.detail else []), *([f"Fix: {f.fix}"] if f.fix else [])]
+                [
+                    *([f.detail] if f.detail else []),
+                    *([f"Fix: {f.fix}"] if f.fix else []),
+                    *([cli] if cli else []),
+                ]
             )
             if more:
                 yield Static(more, classes="finding-more", markup=False)

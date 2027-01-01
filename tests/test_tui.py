@@ -236,6 +236,8 @@ def test_report_against_a_distro_shows_verdict_findings_and_mapping(
         assert "dependencies kept under their original names" in shown
         assert "Maintainer scripts call no source-distro tools" in shown
         assert "Fix:" in shown
+        # the --map advice comes with the command that does it
+        assert f"Command line only: transpose convert {pkg_file} --to ubuntu:24.04 --map " in shown
         table = app.screen.query_one("#mapping", DataTable)
         plan = app.state.plan
         assert plan is not None and table.row_count == len(plan.mapping) > 0

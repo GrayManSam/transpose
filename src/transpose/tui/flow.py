@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -280,6 +281,18 @@ def mapping_rows(plan: convert.Plan) -> list[tuple[str, str, str, str, str]]:
         )
         for m in plan.mapping
     ]
+
+
+def cli_only_fix(plan: convert.Plan, fix: str) -> str:
+    """For advice the wizard cannot act on (``--map`` / ``--drop-dep``), the
+    exact command that does it, filled in with this file, target and name."""
+    if "--map" not in fix and "--drop-dep" not in fix:
+        return ""
+    names = [m.source.name for m in plan.mapping if m.how in ("identity", "unmapped", "missing")]
+    name = shlex.quote(names[0] if names else "NAME")
+    to = plan.target.key if plan.target else plan.target_format.value
+    base = f"transpose convert {shlex.quote(str(plan.source))} --to {to}"
+    return f"Command line only: {base} --map {name}=NEW   (or --drop-dep {name})"
 
 
 # ── Done step ────────────────────────────────────────────────────────────────
