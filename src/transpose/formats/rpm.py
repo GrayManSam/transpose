@@ -106,7 +106,7 @@ TAG_PREUNTRANS, TAG_POSTUNTRANS = 5103, 5104
 # RPMSENSE_* (rpmds.h)
 SENSE_LESS, SENSE_GREATER, SENSE_EQUAL = 1 << 1, 1 << 2, 1 << 3
 # RPMFILE_* (rpmfiles.h)
-FILE_CONFIG, FILE_GHOST = 1 << 0, 1 << 6
+FILE_CONFIG, FILE_NOREPLACE, FILE_GHOST = 1 << 0, 1 << 4, 1 << 6
 # RPMSCRIPT_FLAG_EXPAND / _QFORMAT (rpmscript.h): body is rewritten by rpm at run time
 SCRIPT_FLAG_EXPAND, SCRIPT_FLAG_QFORMAT = 1 << 0, 1 << 1
 
@@ -637,7 +637,7 @@ def _stage_payload(fh: IO[bytes], files: list[_HFile], root: Path, pkg: Package)
             if i in written:
                 dest.chmod(safety.safe_mode(f.mode))
         stream.align()
-    return _manifest(files, live, written, seen, root, ghosts, pkg)
+    return _manifest(files, live, written, seen, root, ghosts, pkg, budget)
 
 
 def _manifest(
@@ -648,7 +648,13 @@ def _manifest(
     root: Path,
     ghosts: list[str],
     pkg: Package,
+    budget: safety.ExtractBudget,
 ) -> list[FileEntry]:
+    """Create what the payload did not carry, charging every byte and entry to *budget*.
+
+    A header may list many members of one hard-link set while the payload holds
+    one copy of the data; each staged copy is real disk use, so it counts.
+    """
     index = {id(f): i for i, f in enumerate(files)}
     groups: dict[tuple[int, int], list[int]] = {}
     for f in live:
@@ -664,9 +670,13 @@ def _manifest(
                 continue
             dest = safety.staged_path(root, files[k].path)
             dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.is_symlink() or dest.exists():
+                raise UnsafePackageError(f"{files[k].path!r}: file over an existing entry")
             if files[k].size == 0:
+                budget.take(0)
                 dest.write_bytes(b"")
             elif source is not None and files[source].size == files[k].size:
+                budget.take(files[k].size)
                 shutil.copyfile(safety.staged_path(root, files[source].path), dest)
             else:
                 raise UnsafePackageError(f"rpm payload has no data for {files[k].path!r}")
@@ -676,11 +686,16 @@ def _manifest(
         i = index[id(f)]
         dest = safety.staged_path(root, f.path)
         if i not in seen and stat.S_ISDIR(f.mode):
+            budget.take(0)
+            if dest.is_symlink():
+                raise UnsafePackageError(f"{f.path!r}: directory over a symlink")
             dest.mkdir(parents=True, exist_ok=True)
         elif i not in seen and stat.S_ISLNK(f.mode):
+            budget.take(0)
             dest.parent.mkdir(parents=True, exist_ok=True)
-            if not dest.is_symlink():
-                os.symlink(f.link, dest)
+            if dest.is_symlink() or dest.exists():
+                raise UnsafePackageError(f"{f.path!r}: symlink over an existing entry")
+            os.symlink(f.link, dest)
         if stat.S_ISDIR(f.mode):
             kind, link, size = FileKind.DIR, "", 0
         elif stat.S_ISLNK(f.mode):
@@ -701,6 +716,14 @@ def _manifest(
                 is_config=bool(f.flags & FILE_CONFIG) and kind is not FileKind.DIR,
                 mtime=f.mtime,
             )
+        )
+    plain = [f.path for f in live if f.flags & FILE_CONFIG and not f.flags & FILE_NOREPLACE]
+    if plain:
+        pkg.note(
+            "rpm plain %config files are carried as config files that keep local changes "
+            "(%config(noreplace)); on upgrade the new version is saved beside the edited one "
+            "(.rpmnew) instead of replacing it and saving the old one (.rpmsave): "
+            + ", ".join(plain)
         )
     caps = [f"{f.path} ({f.caps})" for f in live if f.caps]
     if caps:
@@ -1054,6 +1077,21 @@ def _relation_lines(pkg: Package, notes: list[str]) -> list[str]:
     return lines
 
 
+_SHELLS = (SH, "/bin/bash", "/usr/bin/sh", "/usr/bin/bash")
+
+
+def _shebang(body: str) -> str | None:
+    """The interpreter a ``#!`` first line names, or None."""
+    if not body.startswith("#!"):
+        return None
+    return body.split("\n", 1)[0][2:].strip() or None
+
+
+def _usable_interp(interp: str) -> bool:
+    """rpm's ``-p`` takes one program (or ``<lua>``), no arguments and no macros."""
+    return " " not in interp and "%" not in interp
+
+
 def _script_lines(pkg: Package, opts: WriteOptions, spec: _Spec, work: Path) -> list[str]:
     present = pkg.scripts.present()
     if not present:
@@ -1062,7 +1100,7 @@ def _script_lines(pkg: Package, opts: WriteOptions, spec: _Spec, work: Path) -> 
         spec.notes.append("maintainer scripts not carried over (keep_scripts is off)")
         return []
     interp = pkg.scripts.interpreter.strip() or SH
-    is_sh = interp in (SH, "/bin/bash", "/usr/bin/sh", "/usr/bin/bash")
+    is_sh = interp in _SHELLS
     split = pkg.source_format in (Format.ARCH, Format.APK) or bool(
         pkg.scripts.pre_upgrade.strip() or pkg.scripts.post_upgrade.strip()
     )
@@ -1082,10 +1120,35 @@ def _script_lines(pkg: Package, opts: WriteOptions, spec: _Spec, work: Path) -> 
     lines: list[str] = []
     for section, parts in plan:
         bodies = [(cond, body) for cond, body in parts if body.strip()]
+        if split and is_sh:
+            # a body for another interpreter cannot go inside the sh wrapper below
+            for cond, b in list(bodies):
+                other = _shebang(b)
+                if other is not None and other not in _SHELLS:
+                    bodies.remove((cond, b))
+                    spec.notes.append(
+                        f"{section}: a script for {other} cannot share an rpm shell scriptlet "
+                        "with the install/upgrade test; dropped"
+                    )
         if not bodies:
             continue
+        section_interp, section_sh = interp, is_sh
         if not split:
             body = bodies[-1][1]  # unsplit: the install/remove body, as written
+            other = _shebang(body)
+            # rpm runs `<interpreter> <file>`, so a #! line never picks the interpreter
+            if other is not None and other != interp and (other not in _SHELLS or not is_sh):
+                if other in _SHELLS:
+                    section_interp, section_sh = SH, True
+                    body = body.split("\n", 1)[1] if "\n" in body else ""
+                elif other.startswith("/") and _usable_interp(other):
+                    section_interp, section_sh = other, False
+                    body = body.split("\n", 1)[1] if "\n" in body else ""
+                else:
+                    spec.notes.append(
+                        f"{section}: script names interpreter {other!r}, which rpm cannot "
+                        f"run it with; left for {interp}"
+                    )
         elif is_sh:
             body = "".join(
                 f'if [ "$1" {cond} ]; then\n(\n{b.rstrip(chr(10))}\n)\nfi\n' for cond, b in bodies
@@ -1101,13 +1164,13 @@ def _script_lines(pkg: Package, opts: WriteOptions, spec: _Spec, work: Path) -> 
                 continue
         spec.scripts[section] = body
         head = section
-        if not is_sh:
-            if " " in interp or "%" in interp:
+        if not section_sh:
+            if not _usable_interp(section_interp):
                 spec.notes.append(
-                    f"{section}: interpreter {interp!r} not usable by rpm; used /bin/sh"
+                    f"{section}: interpreter {section_interp!r} not usable by rpm; used /bin/sh"
                 )
             else:
-                head += f" -p {interp}"
+                head += f" -p {section_interp}"
         lines += [f"{head} -f {work / 'scripts' / section.lstrip('%')}", ""]
     return lines
 

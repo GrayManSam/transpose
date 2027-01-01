@@ -182,6 +182,7 @@ def _rpm(
     source: bool = False,
     lead_type: int = 0,
     inodes: bool = True,
+    inode_list: list[int] | None = None,
 ) -> bytes:
     """A minimal binary rpm: files are (path, mode, linkto); payload is raw cpio."""
     lead = rpmfmt.LEAD_MAGIC + bytes([3, 0]) + struct.pack(">HH", lead_type, 1)
@@ -215,7 +216,8 @@ def _rpm(
             (rpmfmt.TAG_FILELINKTOS, rpmfmt.T_STRING_ARRAY, [link for _, _, link in files]),
         ]
         if inodes:
-            entries.append((rpmfmt.TAG_FILEINODES, rpmfmt.T_INT32, list(range(1, len(files) + 1))))
+            numbers = inode_list or list(range(1, len(files) + 1))
+            entries.append((rpmfmt.TAG_FILEINODES, rpmfmt.T_INT32, numbers))
     trailer = _newc("TRAILER!!!", 0)
     return lead + sig + _header(entries) + cpio + trailer
 
@@ -299,6 +301,44 @@ def test_payload_size_mismatch(tmp_path: Path) -> None:
     blob = _rpm([("/opt/ok", 0o100644, "")], _newc("./opt/ok", 0o100644, b"toolong"))
     with pytest.raises(UnsafePackageError, match="size"):
         READER.read(_write(tmp_path, blob), tmp_path / "root")
+
+
+def _link_set(count: int) -> bytes:
+    """One inode listed *count* times in the header; the payload carries its data once."""
+    files = [(f"/opt/l{k:03d}", 0o100644, "") for k in range(count)]
+    return _rpm(files, _newc("./opt/l000", 0o100644, b"data"), inode_list=[7] * count)
+
+
+def test_hard_link_set_is_staged(tmp_path: Path) -> None:
+    pkg = READER.read(_write(tmp_path, _link_set(3)), tmp_path / "root")
+    assert [f.kind for f in pkg.files] == [FileKind.FILE, FileKind.HARDLINK, FileKind.HARDLINK]
+    assert all((tmp_path / f"root/opt/l{k:03d}").read_bytes() == b"data" for k in range(3))
+
+
+def test_hard_link_copies_are_charged_to_the_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    small = rpmfmt.safety.ExtractBudget
+    monkeypatch.setattr(rpmfmt.safety, "ExtractBudget", lambda: small(max_total=20))
+    with pytest.raises(UnsafePackageError, match="more than 20 bytes"):
+        READER.read(_write(tmp_path, _link_set(50)), tmp_path / "bytes")
+    monkeypatch.setattr(rpmfmt.safety, "ExtractBudget", lambda: small(max_entries=20))
+    with pytest.raises(UnsafePackageError, match="more than 20 entries"):
+        READER.read(_write(tmp_path, _link_set(50)), tmp_path / "entries")
+    staged = [p for p in (tmp_path / "entries").rglob("*") if p.is_file()]
+    assert len(staged) <= 20
+
+
+def test_header_only_symlink_over_directory(tmp_path: Path) -> None:
+    files = [("/opt/x/y", 0o40755, ""), ("/opt/x", 0o120777, "elsewhere")]
+    with pytest.raises(UnsafePackageError, match="symlink over an existing entry"):
+        READER.read(_write(tmp_path, _rpm(files, b"")), tmp_path / "root")
+
+
+def test_plain_config_is_noted(tmp_path: Path) -> None:
+    pkg = READER.read(fixture("v6"), tmp_path / "root")
+    plain = [n for n in pkg.notes if "plain %config" in n]
+    assert len(plain) == 1 and "/etc/fixture/plain.conf" in plain[0]
 
 
 # ── writer ───────────────────────────────────────────────────────────────────
@@ -488,6 +528,23 @@ def test_arch_lifecycle_scripts_are_split(sample_package: Package, tmp_path: Pat
     assert 'if [ "$1" -gt 1 ]; then\n(\necho upgraded\n)\nfi' in scripts
     assert 'if [ "$1" -eq 1 ]; then\n(\necho fresh\n)\nfi' in scripts
     assert 'if [ "$1" -eq 0 ]; then\n(\necho bye\n)\nfi' in scripts
+
+
+@needs_rpmbuild
+@needs_rpm
+def test_script_with_other_interpreter_gets_its_own_p(
+    sample_package: Package, tmp_path: Path
+) -> None:
+    sample_package.source_format = Format.RPM
+    sample_package.scripts = Scriptlets(
+        interpreter="/bin/sh",
+        pre_install="#!/usr/bin/perl\nprint 1;\n",
+        post_install="echo hi\n",
+    )
+    out = WRITER.write(sample_package, WriteOptions(out_dir=tmp_path / "out"))
+    scripts = rpmq("-qp", "--scripts", str(out))
+    assert "preinstall scriptlet (using /usr/bin/perl):\nprint 1;" in scripts
+    assert "postinstall scriptlet (using /bin/sh):\necho hi" in scripts
 
 
 @needs_rpmbuild
