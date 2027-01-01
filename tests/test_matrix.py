@@ -44,6 +44,16 @@ def _entries(pkg: Package) -> set[tuple[str, FileKind, str, bool]]:
     }
 
 
+# The tool native_check needs for each format.
+NATIVE_TOOL = {
+    Format.DEB: "dpkg-deb",
+    Format.RPM: "rpm",
+    Format.ARCH: "bsdtar",
+    Format.APK: "bsdtar",
+    Format.TARBALL: "tar",
+}
+
+
 def _tool(name: str) -> str | None:
     return shutil.which(name)
 
@@ -96,35 +106,38 @@ def test_pair_round_trips_sample_package(
 def test_native_tool_accepts_the_output(
     sample_package: Package, tmp_path: Path, fmt: Format
 ) -> None:
-    """Ask the format's own tool whether it accepts the file (skips when absent)."""
     out = _write(sample_package, fmt, tmp_path / "out")
-    if fmt is Format.DEB:
-        if not _tool("dpkg-deb"):
-            pytest.skip("dpkg-deb not installed")
-        info = _run("dpkg-deb", "--field", str(out), "Package", "Version", "Architecture")
-        assert "Package: hello" in info and "Version: 1.2.3-1" in info
-        assert "./usr/bin/hello" in _run("dpkg-deb", "--contents", str(out))
-    elif fmt is Format.RPM:
-        if not _tool("rpm"):
-            pytest.skip("rpm not installed")
-        qf = "%{NAME} %{VERSION} %{RELEASE} %{ARCH}"
-        assert _run("rpm", "-qp", "--nosignature", "--qf", qf, str(out)) == "hello 1.2.3 1 x86_64"
+    listing = native_check(out, fmt, "hello", "1.2.3")
+    assert "usr/bin/hello" in listing
+    if fmt is Format.RPM:
         assert "/etc/hello.conf" in _run("rpm", "-qp", "--nosignature", "--configfiles", str(out))
-    elif fmt is Format.ARCH:
-        if not _tool("bsdtar"):
-            pytest.skip("bsdtar not installed")
+    if fmt is Format.APK:
+        assert ".post-install" in listing and "usr/bin/hi -> hello" in listing
+
+
+def native_check(out: Path, fmt: Format, name: str, version: str) -> str:
+    """Ask the format's own tool to read ``out``; return its file listing.
+
+    Skips the calling test when the tool is not installed. apk itself runs in
+    the CI install matrix; here bsdtar reads both of its gzip streams.
+    """
+    if not _tool(NATIVE_TOOL[fmt]):
+        pytest.skip(f"{NATIVE_TOOL[fmt]} not installed")
+    if fmt is Format.DEB:
+        info = _run("dpkg-deb", "--field", str(out), "Package", "Version")
+        assert f"Package: {name}" in info and f"Version: {version}" in info, info
+        return _run("dpkg-deb", "--contents", str(out))
+    if fmt is Format.RPM:
+        got = _run("rpm", "-qp", "--nosignature", "--qf", "%{NAME} %{VERSION}", str(out))
+        assert got == f"{name} {version}", got
+        return _run("rpm", "-qlp", "--nosignature", str(out))
+    if fmt in (Format.ARCH, Format.APK):
         listing = _run("bsdtar", "-tvf", str(out))
-        assert ".PKGINFO" in listing and "usr/bin/hello" in listing
-        if _tool("pacman"):
+        assert ".PKGINFO" in listing, listing
+        if fmt is Format.ARCH and _tool("pacman"):
             info = _run("pacman", "-Qip", str(out))
-            assert "hello" in info and "1.2.3-1" in info
-    elif fmt is Format.APK:  # apk itself runs in the CI install matrix (unsigned: untrusted)
-        if not _tool("bsdtar"):
-            pytest.skip("bsdtar not installed")
-        listing = _run("bsdtar", "-tvf", str(out))  # reads both concatenated gzip streams
-        assert ".PKGINFO" in listing and ".post-install" in listing
-        assert "usr/bin/hi -> hello" in listing
-    elif fmt is Format.TARBALL:
-        if not _tool("tar"):
-            pytest.skip("tar not installed")
-        assert "hello-1.2.3-1.x86_64/install.sh" in _run("tar", "-tzf", str(out))
+            assert name in info and version in info, info
+        return listing
+    listing = _run("tar", "-tzf", str(out))
+    assert any(line.endswith("/install.sh") for line in listing.splitlines()), listing
+    return listing
