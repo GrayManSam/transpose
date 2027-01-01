@@ -95,6 +95,8 @@ def assess(pkg: Package, target: Distro, mapping: list[MappingResult]) -> Report
     _check_scripts(report, pkg, target)
     for note in pkg.notes:
         report.add(Verdict.YELLOW, note)
+    for fact in pkg.info:
+        report.add(Verdict.GREEN, fact)
     return report
 
 

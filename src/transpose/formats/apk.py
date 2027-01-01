@@ -37,7 +37,7 @@ from collections.abc import Buffer
 from pathlib import Path
 from typing import IO
 
-from .. import __version__, safety
+from .. import __version__, distros, safety
 from ..distros import arch_for, canonical_arch
 from ..model import (
     Dependency,
@@ -271,8 +271,6 @@ class ApkReader:
             if ".PKGINFO" not in ctl.files:
                 raise TransposeError(f"{path.name}: no .PKGINFO; not an apk v2 package")
             fields = parse_pkginfo(ctl.files[".PKGINFO"].decode("utf-8", "replace"))
-            if ctl.signed:
-                notes.append("apk signature not verified and not carried over (output unsigned)")
             _check_datahash(fh, ctl.data_offset, fields, notes)
             size = path.stat().st_size - ctl.data_offset
             with (
@@ -288,6 +286,8 @@ class ApkReader:
         pkg.source_format = Format.APK
         for n in notes:
             pkg.note(n)
+        if ctl.signed:
+            pkg.note("apk signature not verified and not carried over (output unsigned)", info=True)
         return pkg
 
 
@@ -485,7 +485,8 @@ class ApkWriter:
                 data_gz.seek(0)
                 shutil.copyfileobj(data_gz, fh, _CHUNK)
         tmp.replace(out)
-        notes.append("apk is unsigned; install with: apk add --allow-untrusted " + out.name)
+        command = distros.family_install("alpine").format(path=out.name)
+        notes.append("apk is unsigned; install with: " + command)
         for n in notes:
             pkg.note(n)
         return out

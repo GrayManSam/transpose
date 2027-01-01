@@ -10,8 +10,6 @@ from __future__ import annotations
 
 import os
 import re
-import shlex
-import tarfile
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -54,18 +52,6 @@ VERDICT_MEANING = {
     Verdict.YELLOW: "installs; some things need a human look",
     Verdict.RED: "will not run as-is; read why below before writing",
 }
-
-# How to install an unsigned local package file on each family.
-# Source: docs/SPEC.md section 6, U5 acceptance 6.
-_INSTALL = {
-    "debian": "sudo apt install {path}",
-    "fedora": "sudo dnf install {path}",
-    "rhel": "sudo dnf install {path}",
-    "suse": "sudo zypper install {path}",
-    "arch": "sudo pacman -U {path}",
-    "alpine": "sudo apk add --allow-untrusted {path}",
-}
-
 
 # ── File step ────────────────────────────────────────────────────────────────
 
@@ -299,31 +285,9 @@ def mapping_rows(plan: convert.Plan) -> list[tuple[str, str, str, str, str]]:
 # ── Done step ────────────────────────────────────────────────────────────────
 
 
-def _tarball_top(out: Path) -> str | None:
-    try:
-        with tarfile.open(out) as tar:
-            for m in tar:
-                if m.name.endswith("/install.sh"):
-                    return m.name.removesuffix("/install.sh")
-    except (tarfile.TarError, OSError):
-        return None
-    return None
-
-
 def install_command(out: Path, target: Distro | None, fmt: Format) -> str:
     """The exact command a person runs to install ``out``. The wizard never runs it."""
-    if fmt is Format.TARBALL:
-        top = _tarball_top(out)
-        if top is None:
-            return ""
-        return (
-            f"cd {shlex.quote(str(out.parent))} && tar xf {shlex.quote(out.name)}"
-            f" && sudo ./{shlex.quote(top)}/install.sh"
-        )
-    if target is None:
-        return ""
-    template = _INSTALL.get(target.family)
-    return template.format(path=shlex.quote(str(out))) if template else ""
+    return convert.install_command(out, target, fmt)
 
 
 # ── Errors ───────────────────────────────────────────────────────────────────
@@ -349,6 +313,12 @@ def explain(exc: BaseException, stage: str) -> Problem:
             "The package tried something transpose refuses, such as a path outside its"
             " own tree or a device node.",
             "Do not install it. Ask whoever published it for a clean build.",
+        )
+    if isinstance(exc, convert.SameFileError):
+        return Problem(
+            what,
+            "The output name equals the input file.",
+            "Press o and pick another output folder.",
         )
     if isinstance(exc, MissingToolError):
         return Problem(what, f"Writing this format needs {exc.tool}.", exc.hint)

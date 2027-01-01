@@ -328,6 +328,11 @@ class TarballReader:
         return _from_manifest(manifest, staging, on_disk)
 
 
+def top_dir(file_name: str) -> str:
+    """The one top directory inside the tarball written as ``file_name``."""
+    return file_name.removesuffix(".tar.gz")
+
+
 class TarballWriter:
     format = Format.TARBALL
 
@@ -343,7 +348,7 @@ class TarballWriter:
     def write(self, pkg: Package, opts: WriteOptions) -> Path:
         opts.out_dir.mkdir(parents=True, exist_ok=True)
         out = opts.out_dir / self.file_name(pkg, opts)
-        top = out.name.removesuffix(".tar.gz") + "/"
+        top = top_dir(out.name) + "/"
         attrs = _attrs(pkg)
         with tarfile.open(out, "w:gz", format=tarfile.PAX_FORMAT) as tar:
             manifest = _to_manifest(pkg, keep_scripts=opts.keep_scripts)

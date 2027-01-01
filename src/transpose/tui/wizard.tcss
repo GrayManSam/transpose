@@ -104,6 +104,8 @@ Screen { background: $background; }
 
 /* 5 Done */
 #wrote { margin-top: 1; height: auto; }
+#notes { height: auto; max-height: 8; scrollbar-size-vertical: 1; }
+.note { height: auto; }
 #command {
     height: auto;
     margin-top: 1;

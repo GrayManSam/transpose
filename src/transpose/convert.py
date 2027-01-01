@@ -10,6 +10,7 @@ report and ask before producing a file.
 
 from __future__ import annotations
 
+import shlex
 import shutil
 import tempfile
 from dataclasses import dataclass, field
@@ -18,8 +19,12 @@ from types import TracebackType
 
 from . import compat, deps, distros, safety
 from .distros import Distro
-from .formats import WriteOptions, detect, reader_for, writer_for
+from .formats import WriteOptions, detect, reader_for, tarball, writer_for
 from .model import Format, Package, TransposeError
+
+
+class SameFileError(TransposeError):
+    """The output would have the path of the package being converted."""
 
 
 @dataclass(slots=True)
@@ -33,19 +38,33 @@ class Plan:
     report: compat.Report | None
     staging: Path
     written: list[Path] = field(default_factory=list)
+    # notes the writer added while building (name, version or relation
+    # changes, how to install); shown after writing, as the report came before
+    write_notes: list[str] = field(default_factory=list)
 
-    def write(self, out_dir: Path, *, keep_scripts: bool = True) -> Path:
+    def output_path(self, out_dir: Path, *, keep_scripts: bool = True) -> Path:
+        """Where :meth:`write` will put the package."""
+        writer = writer_for(self.target_format)
+        opts = WriteOptions(target=self.target, out_dir=out_dir, keep_scripts=keep_scripts)
+        return out_dir / writer.file_name(self.package, opts)
+
+    def write(self, out_dir: Path, *, keep_scripts: bool = True, replace: bool = True) -> Path:
         """Build into a private temp dir inside ``out_dir`` and move the result
         into place only when the writer succeeded, so a failure never leaves a
-        half-written package behind."""
+        half-written package behind. With ``replace`` off an existing file of
+        the same name is an error."""
         out_dir.mkdir(parents=True, exist_ok=True)
         writer = writer_for(self.target_format)
         opts = WriteOptions(target=self.target, out_dir=out_dir, keep_scripts=keep_scripts)
-        planned = out_dir / writer.file_name(self.package, opts)
+        planned = self.output_path(out_dir, keep_scripts=keep_scripts)
         if planned.resolve() == self.source.resolve():
-            raise TransposeError(
-                f"the output {planned.name} would replace the input; choose another folder (-o)"
+            raise SameFileError(
+                f"the output {planned.name} would replace the input file; "
+                "choose another output folder"
             )
+        if not replace and planned.exists():
+            raise TransposeError(f"{planned} already exists")
+        before = len(self.package.notes)
         tmp = Path(tempfile.mkdtemp(prefix=".transpose-", dir=out_dir))
         try:
             opts.out_dir = tmp
@@ -56,9 +75,12 @@ class Plan:
                     f"writing the {self.target_format.value} package failed: {e}"
                 ) from e
             final = out_dir / built.name
+            if not replace and final.exists():
+                raise TransposeError(f"{final} already exists")
             built.replace(final)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+        self.write_notes = self.package.notes[before:]
         self.written.append(final)
         return final
 
@@ -75,6 +97,18 @@ class Plan:
         tb: TracebackType | None,
     ) -> None:
         self.close()
+
+
+def install_command(out: Path, target: Distro | None, fmt: Format) -> str:
+    """The exact command a person runs to install ``out``; transpose never runs it."""
+    if fmt is Format.TARBALL:
+        return (
+            f"cd {shlex.quote(str(out.parent.absolute()))} && tar xf {shlex.quote(out.name)}"
+            f" && sudo ./{shlex.quote(tarball.top_dir(out.name))}/install.sh"
+        )
+    if target is None:
+        return ""
+    return distros.install_command(out, target)
 
 
 def resolve_target(to: str) -> tuple[Format, Distro | None]:

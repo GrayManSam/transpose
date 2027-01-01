@@ -561,11 +561,14 @@ written until you press w (or the Write button). Nothing is ever installed.
             will.update(f"Cannot write: {e}. {flow.writable_hint()}")
             button.disabled = True
             return None
-        exists = ""
-        if out.exists():
-            exists = "  (exists: will ask before replacing)"
-            if flow.same_file(out, plan.source):
-                exists = "  (this is the file you are converting: pick another folder)"
+        if flow.same_file(out, plan.source):
+            will.update(
+                f"Cannot write: {out} is the file you are converting. "
+                "Press o to choose another output folder."
+            )
+            button.disabled = True
+            return None
+        exists = "  (exists: will ask before replacing)" if out.exists() else ""
         will.update(f"Will write: {out}{exists}")
         button.disabled = bool(self.wizard.working)
         return out
@@ -638,12 +641,7 @@ written until you press w (or the Write button). Nothing is ever installed.
         self.app.push_screen(
             ConfirmModal(
                 "Replace the existing file?",
-                f"{out} already exists. Replacing it cannot be undone."
-                + (
-                    " It is the package you are converting: the original would be lost."
-                    if self.wizard.state.plan and flow.same_file(out, self.wizard.state.plan.source)
-                    else ""
-                ),
+                f"{out} already exists. Replacing it cannot be undone.",
                 "Replace",
             ),
             then,
@@ -724,6 +722,11 @@ report again first if it was YELLOW or RED.
             yield Static(self.command, id="command", markup=False)
         else:
             yield Static("No install command is known for this target.", id="command", markup=False)
+        if st.plan.write_notes:
+            yield Static("Notes from writing it:", classes="section", markup=False)
+            with VerticalScroll(id="notes"):
+                for note in st.plan.write_notes:
+                    yield Static(f"- {note}", classes="note", markup=False)
         yield Static(
             "transpose installed nothing and ran no package scripts.", classes="hint", markup=False
         )

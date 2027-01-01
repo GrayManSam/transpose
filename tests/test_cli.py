@@ -46,7 +46,9 @@ def fake_write(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[Package]
     """Replace the writer step so the test does not depend on which writers exist."""
     seen: list[Package] = []
 
-    def write(self: convert.Plan, out_dir: Path, *, keep_scripts: bool = True) -> Path:
+    def write(
+        self: convert.Plan, out_dir: Path, *, keep_scripts: bool = True, replace: bool = True
+    ) -> Path:
         seen.append(self.package)
         return out_dir / "written.pkg"
 
@@ -115,7 +117,9 @@ def test_json_reports_write_errors(
 ) -> None:
     from transpose.model import TransposeError
 
-    def fail(self: convert.Plan, out_dir: Path, *, keep_scripts: bool = True) -> Path:
+    def fail(
+        self: convert.Plan, out_dir: Path, *, keep_scripts: bool = True, replace: bool = True
+    ) -> Path:
         raise TransposeError("no writer")
 
     monkeypatch.setattr(convert.Plan, "write", fail)
@@ -178,3 +182,55 @@ def test_ai_help_write_failure_is_a_warning(
     cap = capsys.readouterr()
     assert code == cli.EXIT_RED and "Not written" in cap.out
     assert "could not write the AI help prompt" in cap.err
+
+
+@pytest.fixture
+def sample_tarball(sample_package: Package, tmp_path: Path) -> Path:
+    src = tmp_path / "src"
+    src.mkdir()
+    return WRITER.write(sample_package, WriteOptions(out_dir=src))
+
+
+def test_writer_notes_and_install_command_reach_stdout(
+    sample_tarball: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out_dir = tmp_path / "out"
+    code = cli.main(["convert", str(sample_tarball), "--to", "alpine:3.21", "-o", str(out_dir)])
+    out = capsys.readouterr().out
+    assert code == cli.EXIT_OK
+    apk = out_dir / "hello-1.2.3-r1.apk"
+    assert f"Wrote {apk}" in out
+    assert "apk is unsigned; install with: sudo apk add --allow-untrusted" in out
+    assert f"Install with: sudo apk add --allow-untrusted {apk.absolute()}" in out
+
+
+def test_json_carries_writer_notes_and_install_command(
+    sample_tarball: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = ["convert", str(sample_tarball), "--to", "alpine:3.21", "-o", str(tmp_path / "o")]
+    code = cli.main([*argv, "--json"])
+    doc = json.loads(capsys.readouterr().out)
+    assert code == cli.EXIT_OK
+    assert any("apk add --allow-untrusted" in n for n in doc["notes"])
+    assert doc["install_command"].startswith("sudo apk add --allow-untrusted /")
+
+
+def test_existing_output_is_not_replaced_without_overwrite(
+    sample_tarball: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    existing = out_dir / "hello-1.2.3-1.x86_64.rpm"
+    existing.write_text("precious\n")
+    argv = ["convert", str(sample_tarball), "--to", "tarball", "-o", str(out_dir)]
+    # a tarball output name, so no rpmbuild is needed; the rule is the same for every format
+    target = out_dir / "hello-1.2.3-1.x86_64.tar.gz"
+    target.write_text("precious\n")
+    assert cli.main(argv) == cli.EXIT_ERROR
+    err = capsys.readouterr().err
+    assert "already exists; use --overwrite or -o DIR" in err
+    assert target.read_text() == "precious\n"
+    assert cli.main([*argv, "--overwrite"]) == cli.EXIT_OK
+    assert f"Replaced {target}" in capsys.readouterr().out
+    assert target.read_bytes() != b"precious\n"
+    assert existing.read_text() == "precious\n"

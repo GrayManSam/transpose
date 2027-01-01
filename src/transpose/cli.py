@@ -35,6 +35,9 @@ def _parser() -> argparse.ArgumentParser:
     c.add_argument("--no-scripts", action="store_true", help="drop maintainer scripts")
     c.add_argument("--force", action="store_true", help="write even when the report is red")
     c.add_argument(
+        "--overwrite", action="store_true", help="replace an existing output file of the same name"
+    )
+    c.add_argument(
         "--map",
         action="append",
         default=[],
@@ -82,6 +85,10 @@ def _plan_json(plan: convert.Plan, written: Path | None, blocked: bool) -> dict[
             for m in plan.mapping
         ],
         "written": str(written) if written else None,
+        "notes": plan.write_notes,
+        "install_command": (
+            convert.install_command(written, plan.target, plan.target_format) if written else None
+        ),
         "blocked": blocked,
     }
 
@@ -106,12 +113,13 @@ def _cmd_convert(a: argparse.Namespace) -> int:
     overrides = deps.Overrides.parse(a.map, a.drop_dep)
     with convert.prepare(a.package, a.to, overrides=overrides) as plan:
         red = plan.report is not None and plan.report.verdict is Verdict.RED
+        keep = not a.no_scripts
         if a.json:
             blocked = red and not a.force
             out, error, code = None, None, EXIT_RED if blocked else EXIT_OK
             if not blocked:
                 try:
-                    out = plan.write(a.out, keep_scripts=not a.no_scripts)
+                    out = plan.write(a.out, keep_scripts=keep, replace=a.overwrite)
                 except TransposeError as e:
                     error, code = str(e), EXIT_ERROR
             prompt = _ai_help(plan, a.out)
@@ -136,12 +144,24 @@ def _cmd_convert(a: argparse.Namespace) -> int:
             if red and not a.force:
                 print("Not written: the report is red. Use --force to write anyway.")
                 return EXIT_RED
-        elif plan.package.notes:  # no distro report (e.g. --to tarball): show the notes
+        elif plan.package.notes or plan.package.info:  # no distro report (e.g. --to tarball)
             print("Notes:")
-            for note in plan.package.notes:
+            for note in [*plan.package.notes, *plan.package.info]:
                 print(f"  - {note}")
-        out = plan.write(a.out, keep_scripts=not a.no_scripts)
-        print(f"Wrote {out}")
+        existed = plan.output_path(a.out, keep_scripts=keep).exists()
+        if existed and not a.overwrite:
+            raise TransposeError(
+                f"{plan.output_path(a.out, keep_scripts=keep)} already exists; "
+                "use --overwrite or -o DIR"
+            )
+        out = plan.write(a.out, keep_scripts=keep, replace=a.overwrite)
+        print(f"{'Replaced' if existed else 'Wrote'} {out}")
+        if plan.write_notes:
+            print("Notes from writing it:")
+            for note in plan.write_notes:
+                print(f"  - {note}")
+        if command := convert.install_command(out, plan.target, plan.target_format):
+            print(f"Install with: {command}")
     return EXIT_OK
 
 
@@ -160,6 +180,7 @@ def _cmd_inspect(a: argparse.Namespace) -> int:
         "files": len(pkg.files),
         "installed_size": pkg.installed_size(),
         "notes": pkg.notes,
+        "info": pkg.info,
     }
     if a.json:
         print(json.dumps(info, indent=2))

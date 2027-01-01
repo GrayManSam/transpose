@@ -7,6 +7,7 @@ change, not a code change.
 from __future__ import annotations
 
 import json
+import shlex
 from dataclasses import dataclass
 from functools import cache
 from importlib import resources
@@ -25,6 +26,7 @@ class Distro:
     libc: str  # glibc | musl
     glibc: str | None  # None = rolling or musl
     mapping: str  # which dependency-name table to use
+    install_local: str  # command template installing an unsigned local file: {path}
 
 
 @cache
@@ -53,7 +55,21 @@ def get(key: str) -> Distro:
         libc=fam["libc"],
         glibc=entry["glibc"],
         mapping=fam["mapping"],
+        install_local=fam["install_local"],
     )
+
+
+def family_install(family: str) -> str:
+    """The family's command template for installing an unsigned local package file."""
+    fam = _data()["families"].get(family)
+    if fam is None:
+        raise TransposeError(f"unknown distro family {family!r}")
+    return str(fam["install_local"])
+
+
+def install_command(path: Path, target: Distro) -> str:
+    """The exact command that installs the package file ``path`` on ``target``."""
+    return target.install_local.format(path=shlex.quote(str(path.absolute())))
 
 
 def default_for(fmt: Format) -> Distro | None:

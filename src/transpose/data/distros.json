@@ -91,32 +91,44 @@
     "debian": {
       "format": "deb",
       "libc": "glibc",
-      "mapping": "debian"
+      "mapping": "debian",
+      "install_local": "sudo apt install {path}",
+      "install_local_source": "apt(8) install: a path to a local .deb file (APT 1.1 and later); transpose passes an absolute path"
     },
     "fedora": {
       "format": "rpm",
       "libc": "glibc",
-      "mapping": "fedora"
+      "mapping": "fedora",
+      "install_local": "sudo dnf install {path}",
+      "install_local_source": "dnf(8) install: a path to a local rpm file"
     },
     "rhel": {
       "format": "rpm",
       "libc": "glibc",
-      "mapping": "fedora"
+      "mapping": "fedora",
+      "install_local": "sudo dnf install {path}",
+      "install_local_source": "dnf(8) install: a path to a local rpm file"
     },
     "suse": {
       "format": "rpm",
       "libc": "glibc",
-      "mapping": "suse"
+      "mapping": "suse",
+      "install_local": "sudo zypper install --allow-unsigned-rpm {path}",
+      "install_local_source": "zypper(8) install --allow-unsigned-rpm; also used by .github/workflows/install-matrix.yml"
     },
     "arch": {
       "format": "arch",
       "libc": "glibc",
-      "mapping": "arch"
+      "mapping": "arch",
+      "install_local": "sudo pacman -U {path}",
+      "install_local_source": "pacman(8) -U/--upgrade: install from a package file"
     },
     "alpine": {
       "format": "apk",
       "libc": "musl",
-      "mapping": "alpine"
+      "mapping": "alpine",
+      "install_local": "sudo apk add --allow-untrusted {path}",
+      "install_local_source": "apk-add(8) --allow-untrusted: install packages with missing or untrusted signatures; doas works in place of sudo"
     }
   },
   "distros": {

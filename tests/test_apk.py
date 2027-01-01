@@ -364,7 +364,7 @@ def test_signed_package_reads_with_note(tmp_path: Path) -> None:
     assert detect(src) is Format.APK
     pkg = READER.read(src, tmp_path / "stage" / "root")
     assert [f.path for f in pkg.files] == ["/usr/bin/x"]
-    assert any("signature not verified" in n for n in pkg.notes)
+    assert any("signature not verified" in n for n in pkg.info)
 
 
 def test_datahash_mismatch_is_refused(tmp_path: Path) -> None:

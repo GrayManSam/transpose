@@ -155,7 +155,8 @@ class Package:
     files: list[FileEntry] = field(default_factory=list)
     payload_root: Path | None = None  # staged tree; files[i].path lives at root/path
     source_format: Format | None = None
-    notes: list[str] = field(default_factory=list)  # human warnings gathered on the way
+    notes: list[str] = field(default_factory=list)  # warnings that need a human look
+    info: list[str] = field(default_factory=list)  # facts worth telling that need no action
 
     def deps(self, rel: Relation) -> list[Dependency]:
         return self.relations.setdefault(rel, [])
@@ -172,9 +173,12 @@ class Package:
         # hard links are stored as full copies by the writers, so they count too
         return sum(f.size for f in self.files if f.kind in (FileKind.FILE, FileKind.HARDLINK))
 
-    def note(self, message: str) -> None:
-        if message not in self.notes:
-            self.notes.append(message)
+    def note(self, message: str, *, info: bool = False) -> None:
+        """Record a warning, or with ``info`` a fact that needs no action
+        (the report shows it without lowering the verdict)."""
+        target = self.info if info else self.notes
+        if message not in target:
+            target.append(message)
 
 
 class TransposeError(Exception):

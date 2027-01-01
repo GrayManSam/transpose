@@ -878,7 +878,7 @@ def test_complete_path(tmp_path: Path) -> None:
         ("debian:12", "sudo apt install /o/x"),
         ("fedora:43", "sudo dnf install /o/x"),
         ("rhel:9", "sudo dnf install /o/x"),
-        ("opensuse:tumbleweed", "sudo zypper install /o/x"),
+        ("opensuse:tumbleweed", "sudo zypper install --allow-unsigned-rpm /o/x"),
         ("arch:rolling", "sudo pacman -U /o/x"),
         ("alpine:3.21", "sudo apk add --allow-untrusted /o/x"),
     ],
@@ -932,6 +932,9 @@ def test_explain_covers_bugs_and_os_errors() -> None:
     assert "bug in transpose" in bug.why
     assert "refused" in flow.explain(PermissionError("denied"), "write").why
     assert "can read:" in flow.explain(TransposeError("nope"), "read").why
+    same = flow.explain(convert.SameFileError("x"), "write")
+    assert same.why == "The output name equals the input file."
+    assert "press o" in same.next.lower() and "-o" not in same.next
 
 
 def test_writing_over_the_source_file_is_called_out(pkg_dir: Path, pkg_file: Path) -> None:
@@ -939,11 +942,11 @@ def test_writing_over_the_source_file_is_called_out(pkg_dir: Path, pkg_file: Pat
 
     async def body(pilot: Pilot[int]) -> None:
         await to_report(pilot, pkg_file)
-        assert "this is the file you are converting" in text(app)
-        await pilot.press("w")
-        assert isinstance(app.screen, ConfirmModal)
-        assert "the original would be lost" in text(app)
-        await pilot.press("n")
+        assert "is the file you are converting" in text(app)
+        assert "Press o to choose another output folder" in text(app)
+        assert app.screen.query_one("#write", Button).disabled
+        await pilot.press("w")  # Write is off: no Replace dialog that would always fail
+        assert not isinstance(app.screen, ConfirmModal)
 
     before = pkg_file.read_bytes()
     drive(app, body)

@@ -540,7 +540,8 @@ def _read_relations(h: _Header, pkg: Package) -> None:
     if self_provides:
         pkg.note(
             "rpm self-provides dropped (every package manager adds its own): "
-            + ", ".join(self_provides)
+            + ", ".join(self_provides),
+            info=True,
         )
 
 
