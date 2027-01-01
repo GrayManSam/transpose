@@ -62,7 +62,7 @@ distro, plus an honest traffic-light report of whether it will install and run.
 
 ## 6. Work units (disjoint file ownership)
 
-### U1 deb — owner files: `formats/deb.py`, `tests/test_deb.py`, `tests/fixtures/deb/*`
+### U1 deb — owner files: `formats/deb.py`, `data/deb_sections.json`, `tests/test_deb.py`, `tests/fixtures/deb/*`
 Acceptance:
 1. Reads `.deb` with gz, xz and zst members (data and control); metadata → Package, including
    Depends/Pre-Depends (→ depends) /Recommends/Suggests/Provides/Conflicts/Replaces/Breaks with
@@ -104,7 +104,7 @@ Acceptance:
    PAX headers for regular files. Unsigned; report says `apk add --allow-untrusted`.
 3. Round trips and hostile-input tests.
 
-### U4 deps + compat — owner files: `deps/**`, `compat.py`, `convert.py`, `cli.py`, `tests/test_deps*.py`, `tests/test_compat.py`, `tests/test_cli.py`
+### U4 deps + compat — owner files: `deps/**`, `compat.py`, `convert.py`, `cli.py`, `scripts/gen_deps_tables.py`, `scripts/deps_wanted.txt`, `tests/test_deps*.py`, `tests/test_compat.py`, `tests/test_cli.py`
 Acceptance:
 1. `deps/elf.py`: pure-Python ELF reader (32/64-bit, LE/BE) returning DT_NEEDED sonames,
    PT_INTERP, DT_SONAME, and the highest `GLIBC_x.y` / `GLIBCXX_` version needed (from
@@ -113,8 +113,9 @@ Acceptance:
    alpine) for at least the 150 most common shared libraries, plus name-level equivalences
    (e.g. openssl-libs ↔ libssl3 ↔ openssl ↔ libssl3). Each entry or file carries a `source`
    note. Names that differ by release (libssl1.1 vs libssl3, t64 transition) are keyed by distro.
-3. `map_relations` order: drop format-internal deps (`rpmlib(...)`, `config(...)`, `/bin/sh`
-   file deps mapped to the target's shell package), table, soname evidence from the payload's
+3. `map_relations` order: drop format-internal deps (`rpmlib(...)`, `config(...)`; `/bin/sh`
+   file deps mapped to the target's shell package, or dropped where the shell is Essential, as on
+   Debian/Ubuntu), table, soname evidence from the payload's
    ELF files, identity (kept + reported). Version constraints carried over only when the mapped
    package is the same upstream project.
 4. `compat.assess` adds: glibc needed vs target glibc (RED if target older), glibc binary on musl
@@ -153,15 +154,21 @@ wrong CPU, ...). For every RED result transpose writes `<name>-<version>.fix-for
 next to the output (`transpose.aihelp`): a self-contained prompt with the package facts, the
 target, every RED and YELLOW finding and safe-work rules, and tells the user they can paste it
 into an AI coding assistant or run `claude "$(cat FILE)"`. transpose never calls an AI service
-itself. Wiring: CLI `convert` (after integration), wizard Report/Done screens (U5 follow-up).
+itself. Wiring: CLI `convert` writes it on RED, both when refusing and with `--force`, and prints
+`aihelp.how_to_use()` (with `--json`: `ai_help` in the document, the how-to on stderr); the
+wizard's Report and Done screens offer "Get AI help" (`a`) on RED, which writes the same file.
 
 ## 7. Integration and QA (after all units merge)
 
-- `tests/test_matrix.py`: every readable × writable pair round-trips `sample_package`.
-- Real-tool checks when installed: dpkg-deb, rpm, bsdtar, pacman, apk.
-- Real packages: at least one small real `.rpm` (e.g. `dnf download tree`) and one real `.deb`
-  (Debian mirror) converted both ways.
-- CI (GitHub Actions) installs converted packages inside official containers: debian, ubuntu,
-  fedora, rockylinux, opensuse/tumbleweed, archlinux, alpine (the heavy matrix runs in CI, not on
-  the laptop).
+- `tests/test_matrix.py`: every readable × writable pair round-trips `sample_package`
+  (`tests/sample.py`) through `convert.prepare` + `Plan.write`.
+- Real-tool checks when installed (skip cleanly otherwise): dpkg-deb, rpm, bsdtar (Arch and apk
+  listings), pacman; `apk` itself runs in the CI install matrix.
+- Real packages: `scripts/real-packages.sh` fetches one small real `.rpm` (`dnf download tree`)
+  and one real `.deb` (Debian pool); `tests/test_real_packages.py` (marker `network`, deselected
+  by default; `pytest -m network`) converts each to every other format.
+- CI (`.github/workflows/install-matrix.yml`) converts the sample with the CLI
+  (`scripts/build_sample_packages.py`) and installs, runs and removes it inside official
+  containers: debian:12, ubuntu:24.04, fedora:43, rockylinux:9, opensuse/tumbleweed, archlinux,
+  alpine:3.21 (the heavy matrix runs in CI, not on the laptop).
 - Gates: `scripts/check.sh` (ruff, ruff format --check, mypy strict, pytest) green.
