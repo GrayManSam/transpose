@@ -38,6 +38,10 @@ _DT_VERNEED, _DT_VERNEEDNUM = 0x6FFFFFFE, 0x6FFFFFFF
 _PN_XNUM = 0xFFFF
 _MAX_VERNEED = 4096  # far above any real binary; stops hostile loops
 _MAX_STRING = 4096
+# A real dynamic section has a few dozen entries; these stop a hostile one from
+# turning 16 bytes of file into a 4 KiB string thousands of times over.
+_MAX_DYNAMIC = 65536
+_MAX_NEEDED = 4096
 
 
 class ElfError(TransposeError):
@@ -251,12 +255,16 @@ class _Parser:
         step = struct.calcsize(self.dyn)
         needed_at: list[int] = []
         tags: dict[int, int] = {}
+        if filesz // step > _MAX_DYNAMIC:
+            raise ElfError(f"dynamic section has more than {_MAX_DYNAMIC} entries")
         for i in range(filesz // step):
             tag, val = self.unpack(self.dyn, off + i * step)
             if tag == _DT_NULL:
                 break
             if tag == _DT_NEEDED:
                 needed_at.append(val)
+                if len(needed_at) > _MAX_NEEDED:
+                    raise ElfError(f"more than {_MAX_NEEDED} DT_NEEDED entries")
             elif tag in (_DT_STRTAB, _DT_STRSZ, _DT_SONAME, _DT_VERNEED, _DT_VERNEEDNUM):
                 tags.setdefault(tag, val)
         if _DT_STRTAB not in tags:
@@ -265,7 +273,10 @@ class _Parser:
             return base
         strtab = self.to_offset(tags[_DT_STRTAB], loads)
         strend = strtab + tags.get(_DT_STRSZ, self.size - strtab)
-        needed = tuple(self.cstr(strtab + v, strend) for v in needed_at)
+        # the same offset twice is the same name: decode each one once
+        needed = tuple(
+            dict.fromkeys(self.cstr(strtab + v, strend) for v in dict.fromkeys(needed_at))
+        )
         soname = self.cstr(strtab + tags[_DT_SONAME], strend) if _DT_SONAME in tags else ""
         versions: tuple[str, ...] = ()
         if _DT_VERNEED in tags:

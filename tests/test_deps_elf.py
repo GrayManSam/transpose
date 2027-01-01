@@ -152,3 +152,13 @@ def test_matches_readelf(tmp_path: Path) -> None:
     out = subprocess.run(["readelf", "-dW", path], capture_output=True, text=True).stdout
     expected = tuple(re.findall(r"\(NEEDED\)\s+Shared library: \[(.*?)\]", out))
     assert read_elf(path).needed == expected
+
+
+def test_needed_entries_are_capped() -> None:
+    with pytest.raises(ElfError, match="DT_NEEDED"):
+        parse_elf(build_elf(needed=("libz.so.1",) * 5000))
+
+
+def test_repeated_needed_is_decoded_once() -> None:
+    info = parse_elf(build_elf(needed=("libz.so.1", "libc.so.6", "libz.so.1")))
+    assert info.needed == ("libz.so.1", "libc.so.6")

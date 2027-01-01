@@ -8,6 +8,7 @@ is all :mod:`transpose.deps.elf` reads. Layout follows the System V gABI.
 from __future__ import annotations
 
 import struct
+from collections.abc import Mapping, Sequence
 
 BASE = 0x400000
 EM_X86_64, EM_386, EM_AARCH64, EM_PPC64, EM_S390 = 62, 3, 183, 21, 22
@@ -21,7 +22,7 @@ def build_elf(
     interp: str = "/lib64/ld-linux-x86-64.so.2",
     needed: tuple[str, ...] = ("libc.so.6",),
     soname: str = "",
-    verneed: dict[str, tuple[str, ...]] | None = None,
+    verneed: Mapping[str, Sequence[str]] | None = None,
     dynamic: bool = True,
     elf_type: int = 3,  # ET_DYN
 ) -> bytes:
