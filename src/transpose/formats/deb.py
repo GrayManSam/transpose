@@ -672,7 +672,9 @@ def _embed(body: str, interpreter: str) -> tuple[str, str]:
     return f"{prog} - \"$@\" <<'{delim}'\n{text}{delim}", "/bin/sh"
 
 
-def maintainer_scripts(s: Scriptlets, notes: list[str]) -> dict[str, str]:
+def maintainer_scripts(
+    s: Scriptlets, notes: list[str], source: Format | None = None
+) -> dict[str, str]:
     """Debian maintainer scripts for ``s``.
 
     Without upgrade-specific scripts each body is written verbatim (it already
@@ -683,10 +685,16 @@ def maintainer_scripts(s: Scriptlets, notes: list[str]) -> dict[str, str]:
     not purged package is installed again.
     """
     interp = s.interpreter or "/bin/sh"
-    if not interp.startswith("/"):
-        if s.present():
-            notes.append(f"maintainer scripts need interpreter {interp!r}; dropped")
+    if not s.present():
         return {}
+    if not interp.startswith("/"):
+        notes.append(f"maintainer scripts need interpreter {interp!r}; dropped")
+        return {}
+    if source is not None and source is not Format.DEB:
+        notes.append(
+            f"maintainer scripts from {source.value} now run under dpkg, which passes "
+            "its own arguments (Debian Policy 6.5); review any use of $1/$2"
+        )
     if not (s.pre_upgrade.strip() or s.post_upgrade.strip()):
         out = {}
         for name, attr in _SCRIPTS.items():
@@ -694,37 +702,45 @@ def maintainer_scripts(s: Scriptlets, notes: list[str]) -> dict[str, str]:
             if body.strip():
                 out[name] = _with_shebang(body, interp)
         return out
-    no_dollar2 = '[ -z "${2:-}" ]'
-    has_dollar2 = '[ -n "${2:-}" ]'
-    phases: dict[str, list[tuple[str, str, str]]] = {
-        "preinst": [("install", "", s.pre_install), ("upgrade", "", s.pre_upgrade)],
-        "postinst": [
-            ("configure", no_dollar2, s.post_install),
-            ("configure", has_dollar2, s.post_upgrade),
-        ],
-        "prerm": [("remove", "", s.pre_remove)],
-        "postrm": [("remove", "", s.post_remove)],
+    phases: dict[str, list[tuple[str, str]]] = {
+        "preinst": [("install", s.pre_install), ("upgrade", s.pre_upgrade)],
+        "prerm": [("remove", s.pre_remove)],
+        "postrm": [("remove", s.post_remove)],
     }
     out = {}
-    for name, cases in phases.items():
-        arms: dict[str, list[str]] = {}
+    for name in ("preinst", "postinst", "prerm", "postrm"):
         progs: set[str] = set()
-        for pattern, cond, body in cases:
-            if not body.strip():
-                continue
-            snippet, prog = _embed(body, interp)
-            progs.add(prog)
-            arms.setdefault(pattern, []).append(
-                f"if {cond}; then\n{snippet}\nfi" if cond else snippet
-            )
+
+        def snippet(body: str) -> str:
+            text, prog = _embed(body, interp)
+            progs.add(prog)  # noqa: B023 - used before the next iteration
+            return text
+
+        arms: list[str] = []
+        if name == "postinst":
+            fresh, again = s.post_install.strip(), s.post_upgrade.strip()
+            # One if/else, so the exit status is the status of the body that ran.
+            if fresh and again:
+                inner = (
+                    f'if [ -z "${{2:-}}" ]; then\n{snippet(s.post_install)}\n'
+                    f"else\n{snippet(s.post_upgrade)}\nfi"
+                )
+            elif fresh:
+                inner = f'if [ -z "${{2:-}}" ]; then\n{snippet(s.post_install)}\nfi'
+            else:
+                inner = f'if [ -n "${{2:-}}" ]; then\n{snippet(s.post_upgrade)}\nfi'
+            arms.append(f"configure)\n{inner}\n;;\n")
+        else:
+            for pattern, body in phases[name]:
+                if body.strip():
+                    arms.append(f"{pattern})\n{snippet(body)}\n;;\n")
         if not arms:
             continue
         shell = "/bin/bash" if any(posixpath.basename(p) == "bash" for p in progs) else "/bin/sh"
-        text = "".join(f"{pat})\n" + "\n".join(parts) + "\n;;\n" for pat, parts in arms.items())
         out[name] = (
             f"#!{shell}\n"
             f"# {name} written by transpose: each original script runs only in its own phase.\n"
-            f'case "${{1:-}}" in\n{text}esac\n'
+            f'case "${{1:-}}" in\n{"".join(arms)}esac\n'
         )
     return out
 
@@ -912,7 +928,8 @@ class DebWriter:
         if conffiles:
             members.append(("conffiles", conffiles.encode("utf-8"), 0o644))
         if opts.keep_scripts:
-            for name, body in maintainer_scripts(pkg.scripts, notes).items():
+            scripts = maintainer_scripts(pkg.scripts, notes, pkg.source_format)
+            for name, body in scripts.items():
                 members.append((name, body.encode("utf-8"), 0o755))
         elif pkg.scripts.present():
             notes.append("maintainer scripts left out (keep_scripts is off)")

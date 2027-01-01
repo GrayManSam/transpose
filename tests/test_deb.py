@@ -394,13 +394,39 @@ def test_scripts_split_by_phase() -> None:
     assert "install)\n(\necho pi\n)" in out["preinst"]
     assert "upgrade)\n(\necho pu\n)" in out["preinst"]
     assert out["postinst"].count("configure)") == 1
-    assert 'if [ -z "${2:-}" ]; then\n(\necho i\n)\nfi' in out["postinst"]
+    assert 'if [ -z "${2:-}" ]; then\n(\necho i\n)\nelse\n' in out["postinst"]
     assert "/usr/bin/python3 - \"$@\" <<'TRANSPOSE_SCRIPT_EOF'\n" in out["postinst"]
     assert "remove)" in out["prerm"]
     sh = shutil.which("sh")
     if sh is not None:  # parse-only syntax check of our own generated text
         for body in out.values():
             subprocess.run([sh, "-n"], input=body, text=True, check=True)
+
+
+def test_scripts_from_other_formats_get_an_arguments_note() -> None:
+    notes: list[str] = []
+    maintainer_scripts(Scriptlets(post_install="echo $1\n"), notes, Format.RPM)
+    assert any("from rpm" in n and "$1" in n for n in notes)
+    notes.clear()
+    maintainer_scripts(Scriptlets(post_install="echo $1\n"), notes, Format.DEB)
+    assert notes == []
+
+
+@pytest.mark.parametrize(("fresh", "again"), [("false", ""), ("", "false"), ("false", "true")])
+def test_split_postinst_keeps_failure_status(fresh: str, again: str) -> None:
+    """The generated dispatcher must not hide a failing body's exit status.
+
+    Runs only transpose's own generated wrapper around the shell builtin
+    ``false``/``true``; nothing from a package is executed.
+    """
+    sh = shutil.which("sh")
+    if sh is None:
+        pytest.skip("no sh")
+    s = Scriptlets(post_install=fresh, post_upgrade=again, pre_upgrade="true")
+    script = maintainer_scripts(s, [])["postinst"]
+    args = ["configure", ""] if fresh == "false" else ["configure", "1.0"]
+    done = subprocess.run([sh, "-c", script, "postinst", *args], check=False)
+    assert done.returncode != 0
 
 
 def test_scripts_with_non_path_interpreter_are_dropped() -> None:
