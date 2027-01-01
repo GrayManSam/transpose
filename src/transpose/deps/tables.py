@@ -2,7 +2,10 @@
 
 ``sonames.json`` rows map a soname (``libz.so.1``) or a command (``cmd:sh``)
 to package names per family, with per-release overrides; ``rules.json`` holds
-the hand-curated rules. Both files name their sources.
+the hand-curated rules, including command rows that replace a generated
+column (the file owner is not always the package to depend on; the owner
+stays listed after it, so it is still recognised as a source name). Both files
+name their sources.
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ class Tables:
     drop_prefixes: tuple[str, ...]
     drop_when_leaving: dict[str, frozenset[str]]  # source format -> names
     other_upstream: frozenset[str]
+    essential: dict[str, frozenset[str]]  # mapping family -> packages every system has
 
     def row(self, key: str) -> Row | None:
         return self.commands.get(key) if key.startswith("cmd:") else self.sonames.get(key)
@@ -37,6 +41,10 @@ class Tables:
         if key in row:
             return row[key]
         return row.get(target.mapping, [])
+
+    def is_essential(self, name: str, target: Distro) -> bool:
+        """``name`` is on every ``target`` system, so an unversioned dependency on it is noise."""
+        return name in self.essential.get(target.mapping, frozenset())
 
 
 def _load(name: str) -> dict[str, Any]:
@@ -49,16 +57,30 @@ def _public(section: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in section.items() if not k.startswith("_")}
 
 
+def _override(commands: dict[str, Row], overrides: dict[str, Row]) -> dict[str, Row]:
+    """Replace whole family columns: the family key and every release key of that family."""
+    family_of = {d.key: d.mapping for d in all_distros()}
+    out = dict(commands)
+    for key, columns in overrides.items():
+        row = dict(out.get(key, {}))
+        for family, names in columns.items():
+            row = {c: v for c, v in row.items() if family_of.get(c, c) != family}
+            row[family] = names
+        out[key] = row
+    return out
+
+
 @cache
 def tables() -> Tables:
     data, rules = _load("sonames.json"), _load("rules.json")
     return Tables(
         sonames=data["sonames"],
-        commands=data["commands"],
+        commands=_override(data["commands"], _public(rules["command_overrides"])),
         aliases=_public(rules["aliases"]),
         drop_prefixes=tuple(rules["drop_prefixes"]["names"]),
         drop_when_leaving={k: frozenset(v) for k, v in _public(rules["drop_when_leaving"]).items()},
         other_upstream=frozenset(rules["other_upstream"]["names"]),
+        essential={k: frozenset(v) for k, v in _public(rules["essential"]).items()},
     )
 
 

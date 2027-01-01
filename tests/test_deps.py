@@ -12,6 +12,7 @@ from transpose.deps import (
     map_relations,
     scan_payload,
     table_key,
+    upper_bound,
     upstream_version,
 )
 from transpose.deps.tables import tables
@@ -115,6 +116,14 @@ def test_upstream_version(version: str, up: str) -> None:
     assert upstream_version(version) == up
 
 
+@pytest.mark.parametrize(
+    "version,up",
+    [("1:3.0.7-1", "3.0.7"), ("1.2+dfsg-3", "1.2"), ("3.0.7~rc1", ""), ("1:2.0~beta-1", "")],
+)
+def test_upper_bound_never_widens(version: str, up: str) -> None:
+    assert upper_bound(version) == up
+
+
 # --- map_relations order ------------------------------------------------------
 
 
@@ -135,7 +144,9 @@ def test_rpm_to_ubuntu() -> None:
     )
     assert rows["rpmlib(CompressedFileNames) <= 3.0.4-1"].how == "dropped"
     assert rows["config(x) = 1-1"].target is None
-    assert rows["/bin/sh"].target == D(_shell("ubuntu:24.04"))
+    # Ubuntu's /bin/sh provider (dash) is Essential: no dependency needed (Policy 3.5)
+    assert _shell("ubuntu:24.04") == "dash"
+    assert rows["/bin/sh"].target is None and rows["/bin/sh"].how == "dropped"
     assert rows["libssl.so.3()(64bit)"].target == D("libssl3t64")
     # same upstream (OpenSSL): lower bound carried, epoch and release removed
     assert rows["openssl-libs >= 1:3.0.7-1.fc43"].target == D("libssl3t64", ">=", "3.0.7")
@@ -145,7 +156,6 @@ def test_rpm_to_ubuntu() -> None:
     assert rows["libx.so.1()(64bit)"].how == "dropped"
     assert rows["x-tools"].target == D("x-tools")
     assert [str(d) for d in pkg.relations[Relation.DEPENDS]] == [
-        _shell("ubuntu:24.04"),
         "libssl3t64",
         "somethingweird",
     ]  # deduplicated: both OpenSSL rows give libssl3t64
@@ -199,6 +209,98 @@ def test_alternatives_are_mapped_each() -> None:
         tables().sonames["libssl.so.3"]["arch"][0],
         "gtk3",
     ]
+
+
+def _map_rel(
+    fmt: Format, rel: Relation, deps: list[Dependency], to: str
+) -> tuple[Package, dict[str, MappingResult]]:
+    pkg = Package(name="x", version="1", source_format=fmt, relations={rel: deps})
+    rows = map_relations(pkg, distros.get(to))
+    return pkg, {str(r.source): r for r in rows}
+
+
+@pytest.mark.parametrize("rel", [Relation.CONFLICTS, Relation.BREAKS, Relation.REPLACES])
+def test_negative_relations_rpm_to_deb_never_widen(rel: Relation) -> None:
+    pkg, rows = _map_rel(
+        Format.RPM,
+        rel,
+        [
+            D("openssl-libs", "<", "1:3.0.7-1"),  # upper bound: reduced, narrower
+            D("openssl-libs", "<=", "1:3.0.1~rc1"),  # '~' sorts before the end: cannot reduce
+            D("openssl-libs", ">=", "1:3.2"),  # lower bound on a negative: would widen
+            D("glibc", "<", "2.30"),  # unversioned would be a conflict with libc6
+            D("old-tool"),  # unversioned stays unversioned
+        ],
+        "debian:12",
+    )
+    assert rows["openssl-libs < 1:3.0.7-1"].target == D("libssl3", "<", "3.0.7")
+    for left in ("openssl-libs <= 1:3.0.1~rc1", "openssl-libs >= 1:3.2"):
+        row = rows[left]
+        assert row.target is None and row.how == "unmapped"
+        assert "left out rather than made unconditional" in row.note
+    assert rows["glibc < 2.30"].target == D("libc6", "<", "2.30")
+    assert rows["old-tool"].target == D("old-tool")
+    assert [str(d) for d in pkg.relations[rel]] == ["libssl3 < 3.0.7", "libc6 < 2.30", "old-tool"]
+
+
+def test_negative_relations_deb_to_rpm_never_widen() -> None:
+    pkg = Package(
+        name="x",
+        version="1",
+        source_format=Format.DEB,
+        relations={
+            Relation.CONFLICTS: [D("libfoo1", "<", "1.2"), D("zlib1g", "<", "1:1.2.11")],
+            Relation.BREAKS: [D("libssl3", "<", "3.0.2-0ubuntu1")],
+            Relation.REPLACES: [D("foo-data", "<", "1.0-2"), D("bar", "=", "2.0")],
+        },
+    )
+    rows = {f"{r.relation} {r.source}": r for r in map_relations(pkg, distros.get("fedora:43"))}
+    assert rows["conflicts libfoo1 < 1.2"].target == D("libfoo1", "<", "1.2")
+    # Fedora's zlib is zlib-ng: zlib's version numbers mean nothing there.
+    zlib = rows["conflicts zlib1g < 1:1.2.11"]
+    assert zlib.target is None and "another project" in zlib.note
+    assert rows["breaks libssl3 < 3.0.2-0ubuntu1"].target == D("openssl-libs", "<", "3.0.2")
+    # Replaces becomes Obsoletes in an rpm: an unversioned one would remove foo-data.
+    assert rows["replaces foo-data < 1.0-2"].target == D("foo-data", "<", "1.0")
+    assert rows["replaces bar = 2.0"].target is None
+    assert pkg.relations[Relation.REPLACES] == [D("foo-data", "<", "1.0")]
+    assert pkg.relations[Relation.CONFLICTS] == [D("libfoo1", "<", "1.2")]
+
+
+def test_compat_source_versions_are_not_carried() -> None:
+    _pkg, rows = _map(Format.RPM, [D("zlib-ng-compat", ">=", "2.1")], "debian:12")
+    row = rows["zlib-ng-compat >= 2.1"]  # zlib-ng 2.1 is not zlib 2.1
+    assert row.target == D("zlib1g") and "other project" in row.note
+
+
+def test_name_split_on_the_target_keeps_every_tied_package() -> None:
+    # libssl3t64 ships libssl.so.3 and libcrypto.so.3; Alpine splits them.
+    pkg, rows = _map(Format.DEB, [D("libssl3t64", ">=", "3.0.0")], "alpine:3.21")
+    t = tables()
+    alpine = distros.get("alpine:3.21")
+    want = {t.candidates(t.sonames[s], alpine)[0] for s in ("libssl.so.3", "libcrypto.so.3")}
+    assert len(want) == 2
+    assert {d.name for d in pkg.relations[Relation.DEPENDS]} == want
+    assert all(d.version == "3.0.0" for d in pkg.relations[Relation.DEPENDS])
+
+
+def test_interpreters_map_to_the_package_users_depend_on() -> None:
+    pkg, _rows = _map(Format.RPM, [D("python3"), D("/usr/bin/perl")], "debian:12")
+    assert [d.name for d in pkg.relations[Relation.DEPENDS]] == ["python3", "perl"]
+    # The file owners are still recognised coming from Debian.
+    pkg, _rows = _map(Format.DEB, [D("python3-minimal"), D("perl-base")], "fedora:43")
+    assert [d.name for d in pkg.relations[Relation.DEPENDS]] == ["python3", "perl-interpreter"]
+
+
+def test_essential_packages_dropped_only_when_unversioned() -> None:
+    pkg, rows = _map(
+        Format.RPM, [D("/bin/sh"), D("bash", ">=", "5.1"), D("/usr/bin/bash")], "debian:12"
+    )
+    assert rows["/bin/sh"].how == "dropped" and "Essential" in rows["/bin/sh"].note
+    assert rows["/usr/bin/bash"].target is None
+    assert pkg.relations[Relation.DEPENDS] == [D("bash", ">=", "5.1")]
+    pkg, _rows = _map(Format.DEB, [D("dash")], "fedora:43")  # not Essential on Fedora
+    assert pkg.relations[Relation.DEPENDS] == [D("dash")]
 
 
 def test_user_overrides_win() -> None:
@@ -258,6 +360,26 @@ def test_soname_evidence_adds_undeclared_libraries(tmp_path: Path) -> None:
     assert "libown.so.1" not in by  # shipped by the package itself
     assert "libc.so.6" not in by  # covered by the declared libc6 -> glibc
     assert [d.name for d in pkg.relations[Relation.DEPENDS]] == ["glibc", "zlib-ng-compat"]
+
+
+def test_soname_evidence_ignores_firmware_and_foreign_code(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    blobs = {
+        "/usr/lib/firmware/dsp.elf": build_elf(bits=32, little=False, machine=22),
+        "/usr/lib/other/arm.so": build_elf(machine=183, needed=("libz.so.1",)),
+        "/usr/lib/x/obj.o": build_elf(needed=("libbz2.so.1",), elf_type=1),
+    }
+    files: list[FileEntry] = []
+    for path, data in blobs.items():
+        (root / path.lstrip("/")).parent.mkdir(parents=True, exist_ok=True)
+        (root / path.lstrip("/")).write_bytes(data)
+        files.append(FileEntry(path, FileKind.FILE, 0o644))
+    pkg = Package(
+        name="fw", version="1", arch="x86_64", files=files, payload_root=root,
+        source_format=Format.RPM,
+    )  # fmt: skip
+    rows = map_relations(pkg, distros.get("debian:12"))
+    assert rows == [] and pkg.relations == {}
 
 
 def test_soname_evidence_on_musl_target(tmp_path: Path) -> None:
