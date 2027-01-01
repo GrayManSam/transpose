@@ -1,0 +1,15 @@
+{
+  "_comment": "Debian archive sections, for the deb writer's Section field (Debian Policy 2.4). Sections from https://metadata.ftp-master.debian.org/sections.822, as copied into Vim's runtime/syntax/debcontrol.vim (checked 2027-01-01). Areas from Debian Policy 2.2 (main is implied and not written).",
+  "sections": [
+    "admin", "cli-mono", "comm", "database", "debian-installer", "debug",
+    "devel", "doc", "editors", "education", "electronics", "embedded",
+    "fonts", "games", "gnome", "gnu-r", "gnustep", "golang", "graphics",
+    "hamradio", "haskell", "httpd", "interpreters", "introspection",
+    "java", "javascript", "kde", "kernel", "libdevel", "libs", "lisp",
+    "localization", "mail", "math", "metapackages", "misc", "net", "news",
+    "ocaml", "oldlibs", "otherosfs", "perl", "php", "python", "raku",
+    "ruby", "rust", "science", "shells", "sound", "tasks", "tex", "text",
+    "utils", "vcs", "video", "web", "x11", "xfce", "zope"
+  ],
+  "areas": ["contrib", "non-free", "non-free-firmware"]
+}

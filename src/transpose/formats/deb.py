@@ -36,9 +36,11 @@ Nothing from the package is executed. Every tar member is staged through
 from __future__ import annotations
 
 import dataclasses
+import functools
 import gzip
 import hashlib
 import io
+import json
 import lzma
 import math
 import os
@@ -51,6 +53,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from importlib import resources
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, BinaryIO
 
@@ -145,7 +148,6 @@ _LOOSE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+._-]*$")
 _UPSTREAM_BAD = re.compile(r"[^A-Za-z0-9.+~:-]")
 _REVISION_BAD = re.compile(r"[^A-Za-z0-9.+~]")
 _ARCH_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-_SECTION_RE = re.compile(r"^[a-z0-9][a-z0-9+.-]*(/[a-z0-9][a-z0-9+.-]*)?$")
 _REL_RE = re.compile(
     r"""^(?P<name>[^\s:(\[<]+)
         (?::(?P<archq>[A-Za-z0-9-]+))?
@@ -603,6 +605,30 @@ def _clean_part(value: str, bad: re.Pattern[str], what: str, notes: list[str]) -
     return cleaned
 
 
+@functools.cache
+def _section_table() -> tuple[frozenset[str], frozenset[str]]:
+    """(sections, areas) from ``data/deb_sections.json``."""
+    text = resources.files("transpose").joinpath("data/deb_sections.json").read_text("utf-8")
+    data = json.loads(text)
+    return frozenset(data["sections"]), frozenset(data["areas"])
+
+
+def debian_section(group: str) -> str:
+    """``group`` as a Debian Section (Debian Policy 2.4), or "" when it is not one.
+
+    Only archive sections are kept, optionally after an area (``contrib/net``);
+    an RPM Group such as ``Applications/System`` is not a section.
+    """
+    sections, areas = _section_table()
+    value = group.strip().lower()
+    area, _, name = value.rpartition("/")
+    if area == "main":
+        area = ""
+    if name in sections and (not area or area in areas):
+        return f"{area}/{name}" if area else name
+    return ""
+
+
 def _digit_first(upstream: str, what: str, notes: list[str]) -> str:
     """deb-version(7): upstream-version should start with a digit, and dpkg's
     control parser (dpkg-deb --build, dpkg -i) rejects one that does not.
@@ -1030,10 +1056,10 @@ class DebWriter:
             text = format_relations(pkg.relations.get(rel, []), rel, field, notes)
             if text:
                 fields.append((field, text))
-        section = pkg.group.strip().lower()
-        if _SECTION_RE.match(section):
+        section = debian_section(pkg.group)
+        if section:
             fields.append(("Section", section))
-        elif section:
+        elif pkg.group.strip():
             notes.append(f"group {pkg.group!r} is not a Debian section name; Section left out")
         fields.append(("Priority", "optional"))
         if pkg.url.strip():

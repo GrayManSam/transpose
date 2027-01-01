@@ -21,6 +21,7 @@ from transpose.formats.deb import (
     _ar_header,
     _interpreter,
     debian_name,
+    debian_section,
     debian_version,
     maintainer_scripts,
     parse_relations,
@@ -761,3 +762,28 @@ def test_rpm_scriptlets_see_rpm_count(name: str, args: list[str], expected: str)
     done = _run(out[name], *args)
     assert done.returncode == 0, done.stderr
     assert done.stdout == expected
+
+
+@pytest.mark.parametrize(
+    ("group", "expected"),
+    [
+        ("utils", "utils"),
+        ("Net", "net"),
+        ("contrib/games", "contrib/games"),
+        ("non-free-firmware/kernel", "non-free-firmware/kernel"),
+        ("main/libs", "libs"),
+        ("Applications/System", ""),
+        ("System Environment/Base", ""),
+        ("universe/net", ""),
+        ("", ""),
+    ],
+)
+def test_debian_section(group: str, expected: str) -> None:
+    assert debian_section(group) == expected
+
+
+def test_rpm_group_is_not_written_as_section(sample_package: Package, tmp_path: Path) -> None:
+    sample_package.group = "Applications/System"
+    out = WRITER.write(sample_package, WriteOptions(out_dir=tmp_path))
+    assert "Section:" not in _control_text(out)
+    assert any("'Applications/System' is not a Debian section" in n for n in sample_package.notes)
