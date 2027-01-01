@@ -117,6 +117,9 @@ def main(argv: list[str] | None = None) -> int:
     except TransposeError as e:
         print(f"transpose: {e}", file=sys.stderr)
         return EXIT_ERROR
+    except BrokenPipeError:  # output piped into head/less that closed early
+        sys.stderr.close()
+        return EXIT_OK
     return EXIT_ERROR
 
 
