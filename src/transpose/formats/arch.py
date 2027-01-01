@@ -669,6 +669,12 @@ def _compression(opts: WriteOptions) -> str:
     return comp
 
 
+# Top-level names libalpm reads as package metadata, not as files to install
+# (pacman lib/libalpm/add.c, be_package.c). A payload entry there, or a file
+# under a directory of that name, would be taken for the real thing.
+_RESERVED = frozenset((".PKGINFO", ".INSTALL", ".MTREE", ".BUILDINFO", ".CHANGELOG"))
+
+
 def payload_members(pkg: Package, mtime: int) -> Iterator[tuple[tarfile.TarInfo, Path | None]]:
     """The payload as ``add_payload`` lays it out (parents first, names without
     ``./``), yielded as (member, staged file or None). Lets a writer add
@@ -717,6 +723,11 @@ class ArchWriter:
         opts.out_dir.mkdir(parents=True, exist_ok=True)
         out = opts.out_dir / self.file_name(pkg, opts)
         members = list(payload_members(pkg, when))
+        for m, _ in members:
+            if m.name.split("/", 1)[0] in _RESERVED:
+                raise UnsafePackageError(
+                    f"payload path /{m.name} is in pacman's metadata namespace; refusing"
+                )
         install = install_script(pkg.scripts, pkg.source_format, notes) if opts.keep_scripts else ""
         if pkg.scripts.present() and not opts.keep_scripts:
             notes.append("maintainer scripts were not carried over (keep_scripts is off)")

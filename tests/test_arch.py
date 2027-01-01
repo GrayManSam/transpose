@@ -375,6 +375,22 @@ def test_scripts_dropped_when_not_kept(sample_package: Package, tmp_path: Path) 
     assert any("not carried over" in n for n in sample_package.notes)
 
 
+@pytest.mark.parametrize("path", ["/.INSTALL", "/.PKGINFO", "/.MTREE/x"])
+def test_payload_in_pacman_metadata_namespace_is_refused(
+    sample_package: Package, tmp_path: Path, path: str
+) -> None:
+    root = sample_package.payload_root
+    assert root is not None
+    dest = root / path.lstrip("/")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text("post_install() { echo owned; }\n")
+    sample_package.files.append(FileEntry(path, FileKind.FILE, 0o644, size=dest.stat().st_size))
+    out_dir = tmp_path / "out"
+    with pytest.raises(UnsafePackageError, match="metadata namespace"):
+        WRITER.write(sample_package, WriteOptions(out_dir=out_dir, keep_scripts=False))
+    assert not out_dir.exists() or not any(out_dir.iterdir())
+
+
 # ── mtree encoding ──────────────────────────────────────────────────────────
 
 
