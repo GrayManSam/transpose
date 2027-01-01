@@ -1,0 +1,23 @@
+{
+  "_source": "Hand-curated data for compat.assess. Tool names are the package-management and service-setup commands of each family (dnf/yum/rpm: rpm.org, fedoraproject docs; zypper: openSUSE; apt/dpkg helpers: Debian Policy and debhelper; pacman: archlinux.org; apk: Alpine wiki). 'native' lists the mapping families where a call is expected; a scriptlet call is flagged when the target's family is not listed. systemctl preset is always flagged: presets are distro policy.",
+  "tools": [
+    {"name": "dnf", "pattern": "dnf", "native": ["fedora"]},
+    {"name": "yum", "pattern": "yum", "native": ["fedora"]},
+    {"name": "rpm", "pattern": "rpm", "native": ["fedora", "suse"]},
+    {"name": "zypper", "pattern": "zypper", "native": ["suse"]},
+    {"name": "alternatives (rpm flavour)", "pattern": "alternatives", "native": ["fedora"]},
+    {"name": "apt", "pattern": "apt(-get|-cache|-key)?", "native": ["debian"]},
+    {"name": "dpkg", "pattern": "dpkg(-[a-z-]+)?", "native": ["debian"]},
+    {"name": "debhelper scripts", "pattern": "(deb-systemd-helper|deb-systemd-invoke|invoke-rc\\.d|update-rc\\.d|db_[a-z_]+)", "native": ["debian"]},
+    {"name": "update-alternatives", "pattern": "update-alternatives", "native": ["debian"]},
+    {"name": "pacman", "pattern": "pacman(-key)?", "native": ["arch"]},
+    {"name": "apk", "pattern": "apk", "native": ["alpine"]},
+    {"name": "systemctl preset", "pattern": "systemctl(\\s+--?[\\w=-]+)*\\s+preset(-all)?", "native": []}
+  ],
+  "interpreters": {
+    "_source": "Script interpreters whose presence on the target must come from a dependency (commands table keys). python3.N and perlN.N shebangs count as python3 and perl.",
+    "names": ["python3", "perl", "bash", "ruby", "node", "lua", "php"]
+  },
+  "musl_alternatives": "On Alpine (musl) a glibc program does not start. Options: 'apk add gcompat' runs some simple glibc programs; otherwise use the app's Flatpak, a distrobox/container with a glibc distro, or an Alpine build of the software.",
+  "glibc_too_old": "Repackaging cannot change the glibc a binary was built against. Use a newer target release, an older build of the software, a Flatpak/AppImage, or rebuild from source."
+}
