@@ -19,7 +19,9 @@ from transpose.formats.deb import (
     READER,
     WRITER,
     _ar_header,
+    _interpreter,
     debian_name,
+    debian_version,
     maintainer_scripts,
     parse_relations,
     split_version,
@@ -370,6 +372,40 @@ def test_version_edge_cases(sample_package: Package, tmp_path: Path) -> None:
     assert any("Maintainer field left out" in n for n in sample_package.notes)
 
 
+def test_version_must_start_with_digit() -> None:
+    notes: list[str] = []
+    pkg = Package(name="my-pkg", version="git20240101", release="1", arch="aarch64")
+    assert debian_version(pkg, notes) == ("0~git20240101-1", "0~git20240101-1")
+    assert any("does not start with a digit" in n for n in notes)
+    pkg.epoch = 1
+    assert debian_version(pkg, [])[0] == "1:0~git20240101-1"
+    pkg.version = "1.0"
+    notes.clear()
+    assert debian_version(pkg, notes)[0] == "1:1.0-1"
+    assert notes == []
+
+
+@needs_dpkg
+def test_dpkg_deb_rebuilds_snapshot_version(sample_package: Package, tmp_path: Path) -> None:
+    """A VCS snapshot version (Arch 'r1234.abc', 'git2024...') must pass dpkg's parser."""
+    sample_package.version = "git20240101"
+    sample_package.relations[Relation.DEPENDS] = [Dependency("libfoo", ">=", "r1234.abc-2")]
+    out = WRITER.write(sample_package, WriteOptions(out_dir=tmp_path / "o"))
+    assert out.name == "hello_0~git20240101-1_amd64.deb"
+    tree = tmp_path / "tree"
+    _dpkg_deb("--raw-extract", str(out), str(tree))
+    assert DPKG_DEB is not None
+    done = subprocess.run(
+        [DPKG_DEB, "--root-owner-group", "--build", str(tree), str(tmp_path / "re.deb")],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    fields = _dpkg_deb("--field", str(tmp_path / "re.deb"), "Version", "Depends")
+    assert "Version: 0~git20240101-1" in fields
+    assert "libfoo (>= 0~r1234.abc-2)" in fields
+
+
 # ── maintainer scripts ──────────────────────────────────────────────────────
 
 
@@ -618,3 +654,110 @@ def test_sniff_rejects_other_ar(tmp_path: Path) -> None:
     other = tmp_path / "lib.a"
     other.write_bytes(b"!<arch>\n" + _ar_header("foo.o", 2, 0) + b"xx")
     assert not READER.sniff(other, other.read_bytes())
+
+
+# The tests below run only transpose's own generated dispatchers around shell
+# builtins (echo, false, true); nothing from a package is executed.
+
+
+def _run(script: str, *args: str) -> subprocess.CompletedProcess[str]:
+    sh = shutil.which("sh")
+    if sh is None:
+        pytest.skip("no sh")
+    return subprocess.run(
+        [sh, "-c", script, "maint", *args], capture_output=True, text=True, check=False
+    )
+
+
+@pytest.mark.parametrize("source", [Format.ARCH, Format.APK])
+def test_phase_sources_are_guarded_without_upgrade_scripts(source: Format) -> None:
+    """Arch/Alpine run pre_remove/post_remove only on removal, post_install only
+    on first install; dpkg also calls prerm/postrm/postinst on every upgrade."""
+    s = Scriptlets(
+        post_install="echo add-user\n",
+        pre_remove="echo del-user\n",
+        post_remove="echo wipe-state\n",
+    )
+    out = maintainer_scripts(s, [], source)
+    assert "remove)\n(\necho del-user\n)" in out["prerm"]
+    assert "remove)\n(\necho wipe-state\n)" in out["postrm"]
+    assert 'if [ -z "${2:-}" ]; then\n(\necho add-user\n)' in out["postinst"]
+    for name in ("prerm", "postrm"):
+        up = _run(out[name], "upgrade", "2.0")
+        assert up.returncode == 0 and up.stdout == ""
+    assert _run(out["prerm"], "remove").stdout == "del-user\n"
+    assert _run(out["postrm"], "remove").stdout == "wipe-state\n"
+    assert _run(out["postinst"], "configure", "").stdout == "add-user\n"
+    assert _run(out["postinst"], "configure", "1.0").stdout == ""
+
+
+def test_env_shebang_runs_the_named_program() -> None:
+    s = Scriptlets(post_install='#!/usr/bin/env sh\necho "arg=$1"\n', pre_upgrade="true\n")
+    out = maintainer_scripts(s, [])
+    assert "env -" not in out["postinst"]
+    done = _run(out["postinst"], "configure", "")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == "arg=configure\n"
+
+
+def test_env_shebang_with_shell_options_reads_body_from_stdin() -> None:
+    s = Scriptlets(
+        post_install='#!/usr/bin/env bash -o pipefail\nfalse | true\necho "rc=$? $1"\n',
+        pre_upgrade="true\n",
+    )
+    out = maintainer_scripts(s, [])
+    assert "bash -o pipefail -s -- \"$@\" <<'TRANSPOSE_SCRIPT_EOF'\n" in out["postinst"]
+    if shutil.which("bash") is None:
+        pytest.skip("no bash")
+    done = _run(out["postinst"], "configure", "")
+    assert done.stdout == "rc=1 configure\n", done.stderr
+
+
+def test_shebang_errexit_is_kept() -> None:
+    s = Scriptlets(pre_remove="#!/bin/sh -e\nfalse\necho still-ran\n")
+    out = maintainer_scripts(s, [], Format.ARCH)
+    done = _run(out["prerm"], "remove")
+    assert done.returncode != 0
+    assert "still-ran" not in done.stdout
+
+
+def test_unusable_env_shebang_is_dropped() -> None:
+    notes: list[str] = []
+    out = maintainer_scripts(Scriptlets(pre_remove="#!/usr/bin/env\necho x\n"), notes, Format.APK)
+    assert out == {}
+    assert any("unusable interpreter" in n for n in notes)
+
+
+def test_reader_interpreter_from_shebang() -> None:
+    assert _interpreter("#!/usr/bin/env bash\necho\n") == "/usr/bin/env bash"
+    assert _interpreter("#!/usr/bin/env -S python3 -u\n") == "/usr/bin/env python3"
+    assert _interpreter("#!/bin/sh -e\nset -x\n") == "/bin/sh"
+    assert _interpreter("echo no shebang\n") == ""
+
+
+@pytest.mark.parametrize(
+    ("name", "args", "expected"),
+    [
+        ("preinst", ["install"], "n=1\n"),
+        ("preinst", ["upgrade", "1.0"], "n=2\n"),
+        ("preinst", ["abort-upgrade", "1.0"], ""),
+        ("postinst", ["configure", ""], "n=1\n"),
+        ("postinst", ["configure", "1.0"], "n=2\n"),
+        ("postinst", ["abort-remove"], ""),
+        ("prerm", ["remove"], "n=0\n"),
+        ("prerm", ["upgrade", "2.0"], "n=1\n"),
+        ("prerm", ["failed-upgrade", "2.0"], ""),
+        ("postrm", ["remove"], "n=0\n"),
+        ("postrm", ["upgrade", "2.0"], "n=1\n"),
+        ("postrm", ["purge"], ""),
+    ],
+)
+def test_rpm_scriptlets_see_rpm_count(name: str, args: list[str], expected: str) -> None:
+    """RPM bodies test $1 as an instance count (Fedora %systemd_post: [ $1 -eq 1 ])."""
+    body = 'echo "n=$1"\n'
+    s = Scriptlets(pre_install=body, post_install=body, pre_remove=body, post_remove=body)
+    notes: list[str] = []
+    out = maintainer_scripts(s, notes, Format.RPM)
+    done = _run(out[name], *args)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == expected

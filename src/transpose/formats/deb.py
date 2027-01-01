@@ -44,6 +44,7 @@ import math
 import os
 import posixpath
 import re
+import shlex
 import tarfile
 import tempfile
 import time
@@ -376,12 +377,48 @@ def split_version(full: str) -> tuple[int, str, str]:
     return epoch, upstream, revision
 
 
+@dataclass(frozen=True, slots=True)
+class _Shebang:
+    """A parsed ``#!`` line. ``prog`` is an absolute path, or a bare name that
+    ``env`` looked up in PATH (``via_env``); ``args`` are the words after it."""
+
+    prog: str
+    args: tuple[str, ...]
+    via_env: str = ""
+
+
+# env(1) options that take a separate argument.
+_ENV_OPTS_WITH_ARG = {"-u", "--unset", "-C", "--chdir"}
+
+
+def _shebang(line: str) -> _Shebang | None:
+    """Parse a ``#!`` line, or an interpreter string such as ``/usr/bin/env bash``.
+
+    ``#!/usr/bin/env [options] [NAME=VALUE...] prog args`` runs ``prog`` found
+    in PATH (env(1)); ``-S`` only splits the rest, which ``split()`` already did.
+    """
+    words = line.removeprefix("#!").split()
+    if not words:
+        return None
+    if posixpath.basename(words[0]) != "env":
+        return _Shebang(words[0], tuple(words[1:]))
+    rest = words[1:]
+    while rest and (rest[0].startswith("-") or "=" in rest[0]):
+        rest = rest[2:] if rest[0] in _ENV_OPTS_WITH_ARG else rest[1:]
+    if not rest:
+        return None
+    return _Shebang(rest[0], tuple(rest[1:]), via_env=words[0])
+
+
 def _interpreter(body: str) -> str:
+    """The interpreter a script names: its program, ``/usr/bin/env prog`` for env."""
     first = body.split("\n", 1)[0]
     if not first.startswith("#!"):
         return ""
-    parts = first[2:].split()
-    return parts[0] if parts else ""
+    sb = _shebang(first)
+    if sb is None:
+        return ""
+    return f"{sb.via_env} {sb.prog}" if sb.via_env else sb.prog
 
 
 class DebReader:
@@ -566,12 +603,25 @@ def _clean_part(value: str, bad: re.Pattern[str], what: str, notes: list[str]) -
     return cleaned
 
 
+def _digit_first(upstream: str, what: str, notes: list[str]) -> str:
+    """deb-version(7): upstream-version should start with a digit, and dpkg's
+    control parser (dpkg-deb --build, dpkg -i) rejects one that does not.
+    Prefix ``0~``, the Debian convention for snapshots: it sorts below any
+    release, since ``~`` sorts before everything, even the end of a part."""
+    if not upstream or upstream[0].isdigit():
+        return upstream
+    fixed = f"0~{upstream}"
+    notes.append(f"{what} {upstream!r} does not start with a digit: written as {fixed!r}")
+    return fixed
+
+
 def debian_version(pkg: Package, notes: list[str]) -> tuple[str, str]:
     """(control Version, file-name version) for ``pkg`` (deb-version(7))."""
     upstream = _clean_part(pkg.version, _UPSTREAM_BAD, "version", notes)
     revision = _clean_part(pkg.release, _REVISION_BAD, "release", notes)
     if not upstream:
         raise TransposeError("package has no version")
+    upstream = _digit_first(upstream, "version", notes)
     if "-" in upstream and not revision:
         notes.append(f"version {upstream!r} contains '-': added Debian revision 0")
         revision = "0"
@@ -609,7 +659,8 @@ def _dep_text(d: Dependency, rel: Relation, field: str, notes: list[str]) -> str
     except TransposeError:
         notes.append(f"{field}: version {d.version!r} of {d.name} is not a Debian version; dropped")
         return name
-    up = _clean_part(upstream, _UPSTREAM_BAD, f"{field} {d.name} version", notes)
+    what = f"{field} {d.name} version"
+    up = _digit_first(_clean_part(upstream, _UPSTREAM_BAD, what, notes), what, notes)
     rv = _clean_part(revision, _REVISION_BAD, f"{field} {d.name} release", notes)
     version = (f"{epoch}:" if epoch else "") + (f"{up}-{rv}" if rv else up)
     return f"{name} ({op} {version})"
@@ -659,30 +710,93 @@ def _with_shebang(body: str, interpreter: str) -> str:
     return text if text.startswith("#!") else f"#!{interpreter}\n{text}"
 
 
-def _embed(body: str, interpreter: str) -> tuple[str, str]:
-    """(shell snippet running ``body``, program it needs)."""
-    prog = _interpreter(body) or interpreter
-    if posixpath.basename(prog) in _SHELLS:
-        text = body if body.endswith("\n") else body + "\n"
-        return f"(\n{text})", prog
+# `set` options a shebang may carry that are safe to apply inside a subshell.
+_SET_FLAGS_RE = re.compile(r"^[-+][A-Za-z]+$")
+_ALL_ARGS = '"$@"'
+
+
+def _embed(body: str, interpreter: str, argv: str = _ALL_ARGS) -> tuple[str, str] | None:
+    """(shell snippet running ``body`` with arguments ``argv``, program it needs).
+
+    ``argv`` is shell text (``"$@"``, or a count for RPM bodies). Shell bodies
+    run in a subshell, so they keep the dispatcher's stdin; shebang flags such
+    as ``-e`` are applied there with ``set``. Other programs read the body from
+    a here-document (``prog args - argv``). None when no program can be told.
+    """
+    first = body.split("\n", 1)[0]
+    sb = _shebang(first) if first.startswith("#!") else _shebang(interpreter)
+    if sb is None:
+        return None
+    text = body if body.endswith("\n") else body + "\n"
+    is_shell = posixpath.basename(sb.prog) in _SHELLS
+    if is_shell and all(_SET_FLAGS_RE.match(a) for a in sb.args):
+        set_line = ""
+        if sb.args or argv != _ALL_ARGS:
+            set_line = f"set {' '.join([*sb.args, '--', argv])}\n"
+        return f"(\n{set_line}{text})", sb.prog
     delim = "TRANSPOSE_SCRIPT_EOF"
     while delim in body:
         delim += "_"
-    text = body if body.endswith("\n") else body + "\n"
-    return f"{prog} - \"$@\" <<'{delim}'\n{text}{delim}", "/bin/sh"
+    cmd = " ".join(shlex.quote(w) for w in (sb.prog, *sb.args))
+    stdin_arg = "-s --" if is_shell else "-"
+    return f"{cmd} {stdin_arg} {argv} <<'{delim}'\n{text}{delim}", "/bin/sh"
+
+
+class _Snippets:
+    """Builds body snippets for one maintainer script and remembers the
+    programs they need, to choose the dispatcher's own shell."""
+
+    def __init__(self, interpreter: str, notes: list[str]) -> None:
+        self.interpreter = interpreter
+        self.notes = notes
+        self.progs: set[str] = set()
+
+    def __call__(self, body: str, argv: str = _ALL_ARGS) -> str | None:
+        made = _embed(body, self.interpreter, argv)
+        if made is None:
+            first = body.split("\n", 1)[0]
+            self.notes.append(f"maintainer script with unusable interpreter {first!r}; dropped")
+            return None
+        self.progs.add(made[1])
+        return made[0]
+
+    def script(self, name: str, how: str, body: str) -> str:
+        bash = any(posixpath.basename(p) == "bash" for p in self.progs)
+        return (
+            f"#!{'/bin/bash' if bash else '/bin/sh'}\n# {name} written by transpose: {how}\n{body}"
+        )
+
+
+# Sources whose scripts each run in one phase only (Arch .INSTALL functions,
+# Alpine .pre-install etc.), so under dpkg they need a phase guard.
+_PHASE_SOURCES = {Format.ARCH, Format.APK}
+
+# dpkg action (Debian Policy 6.5) -> the $1 an RPM scriptlet sees: the number
+# of instances left installed when it finishes (Fedora Packaging Guidelines,
+# Scriptlets: %pre/%post 1 on install, 2 on upgrade; %preun/%postun 0 on
+# erase, 1 on upgrade). postinst is handled apart (install vs upgrade by $2).
+# postrm maps only "remove": dpkg calls "purge" after it, which would run the
+# %postun body a second time.
+_RPM_ARGS: dict[str, tuple[tuple[str, str], ...]] = {
+    "preinst": (("install", "1"), ("upgrade", "2")),
+    "prerm": (("remove", "0"), ("upgrade", "1")),
+    "postrm": (("remove", "0"), ("upgrade", "1")),
+}
+_RPM_ATTRS = {"preinst": "pre_install", "prerm": "pre_remove", "postrm": "post_remove"}
 
 
 def maintainer_scripts(
     s: Scriptlets, notes: list[str], source: Format | None = None
 ) -> dict[str, str]:
-    """Debian maintainer scripts for ``s``.
+    """Debian maintainer scripts for ``s``, written for dpkg's calls (Debian Policy 6.5).
 
-    Without upgrade-specific scripts each body is written verbatim (it already
-    follows the deb/rpm convention of running for every invocation). With
-    pre_upgrade/post_upgrade (Arch, Alpine) each body runs only in its own
-    phase, dispatched on the arguments of Debian Policy 6.5. postinst tells
-    install from upgrade by ``$2``, which dpkg also sets when a removed but
-    not purged package is installed again.
+    - deb (or unknown) source without upgrade scripts: each body verbatim.
+    - rpm source: each body runs with RPM's ``$1`` (instance count) mapped
+      from dpkg's arguments, and only for the actions RPM has.
+    - Arch or Alpine source, or any source with pre_upgrade/post_upgrade:
+      each body runs only in its own phase. postinst tells install from
+      upgrade by ``$2``, which dpkg also sets when a removed but not purged
+      package is installed again.
     """
     interp = s.interpreter or "/bin/sh"
     if not s.present():
@@ -690,57 +804,84 @@ def maintainer_scripts(
     if not interp.startswith("/"):
         notes.append(f"maintainer scripts need interpreter {interp!r}; dropped")
         return {}
+    upgrades = bool(s.pre_upgrade.strip() or s.post_upgrade.strip())
+    if source is Format.RPM and not upgrades:
+        notes.append(
+            "maintainer scripts from rpm: dpkg's arguments (Debian Policy 6.5) are "
+            "mapped to RPM's $1 instance count (1 install, 2 upgrade, 0 erase); "
+            "other dpkg actions skip them"
+        )
+        return _rpm_scripts(s, interp, notes)
     if source is not None and source is not Format.DEB:
         notes.append(
             f"maintainer scripts from {source.value} now run under dpkg, which passes "
             "its own arguments (Debian Policy 6.5); review any use of $1/$2"
         )
-    if not (s.pre_upgrade.strip() or s.post_upgrade.strip()):
-        out = {}
-        for name, attr in _SCRIPTS.items():
-            body: str = getattr(s, attr)
-            if body.strip():
-                out[name] = _with_shebang(body, interp)
-        return out
+    if upgrades or source in _PHASE_SOURCES:
+        return _phase_scripts(s, interp, notes)
+    out = {}
+    for name, attr in _SCRIPTS.items():
+        body: str = getattr(s, attr)
+        if body.strip():
+            out[name] = _with_shebang(body, interp)
+    return out
+
+
+def _rpm_scripts(s: Scriptlets, interp: str, notes: list[str]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    var = '"$transpose_rpm_arg"'
+    for name in ("preinst", "postinst", "prerm", "postrm"):
+        body: str = getattr(s, _SCRIPTS[name])
+        if not body.strip():
+            continue
+        snippets = _Snippets(interp, notes)
+        text = snippets(body, var)
+        if text is None:
+            continue
+        if name == "postinst":
+            arms = (
+                'configure)\nif [ -z "${2:-}" ]; then transpose_rpm_arg=1; '
+                "else transpose_rpm_arg=2; fi\n;;\n"
+            )
+        else:
+            arms = "".join(f"{act}) transpose_rpm_arg={n} ;;\n" for act, n in _RPM_ARGS[name])
+        dispatch = f'case "${{1:-}}" in\n{arms}*) exit 0 ;;\nesac\n{text}\n'
+        out[name] = snippets.script(name, "the rpm scriptlet runs with RPM's $1.", dispatch)
+    return out
+
+
+def _phase_scripts(s: Scriptlets, interp: str, notes: list[str]) -> dict[str, str]:
     phases: dict[str, list[tuple[str, str]]] = {
         "preinst": [("install", s.pre_install), ("upgrade", s.pre_upgrade)],
         "prerm": [("remove", s.pre_remove)],
         "postrm": [("remove", s.post_remove)],
     }
-    out = {}
+    out: dict[str, str] = {}
     for name in ("preinst", "postinst", "prerm", "postrm"):
-        progs: set[str] = set()
-
-        def snippet(body: str) -> str:
-            text, prog = _embed(body, interp)
-            progs.add(prog)  # noqa: B023 - used before the next iteration
-            return text
-
+        snippet = _Snippets(interp, notes)
         arms: list[str] = []
         if name == "postinst":
-            fresh, again = s.post_install.strip(), s.post_upgrade.strip()
+            fresh = snippet(s.post_install) if s.post_install.strip() else None
+            again = snippet(s.post_upgrade) if s.post_upgrade.strip() else None
             # One if/else, so the exit status is the status of the body that ran.
+            inner = ""
             if fresh and again:
-                inner = (
-                    f'if [ -z "${{2:-}}" ]; then\n{snippet(s.post_install)}\n'
-                    f"else\n{snippet(s.post_upgrade)}\nfi"
-                )
+                inner = f'if [ -z "${{2:-}}" ]; then\n{fresh}\nelse\n{again}\nfi'
             elif fresh:
-                inner = f'if [ -z "${{2:-}}" ]; then\n{snippet(s.post_install)}\nfi'
-            else:
-                inner = f'if [ -n "${{2:-}}" ]; then\n{snippet(s.post_upgrade)}\nfi'
-            arms.append(f"configure)\n{inner}\n;;\n")
+                inner = f'if [ -z "${{2:-}}" ]; then\n{fresh}\nfi'
+            elif again:
+                inner = f'if [ -n "${{2:-}}" ]; then\n{again}\nfi'
+            if inner:
+                arms.append(f"configure)\n{inner}\n;;\n")
         else:
             for pattern, body in phases[name]:
-                if body.strip():
-                    arms.append(f"{pattern})\n{snippet(body)}\n;;\n")
+                if body.strip() and (text := snippet(body)) is not None:
+                    arms.append(f"{pattern})\n{text}\n;;\n")
         if not arms:
             continue
-        shell = "/bin/bash" if any(posixpath.basename(p) == "bash" for p in progs) else "/bin/sh"
-        out[name] = (
-            f"#!{shell}\n"
-            f"# {name} written by transpose: each original script runs only in its own phase.\n"
-            f'case "${{1:-}}" in\n{"".join(arms)}esac\n'
+        dispatch = f'case "${{1:-}}" in\n{"".join(arms)}esac\n'
+        out[name] = snippet.script(
+            name, "each original script runs only in its own phase.", dispatch
         )
     return out
 
