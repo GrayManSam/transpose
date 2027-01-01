@@ -1,0 +1,21 @@
+{
+  "_comment": "Official container image used to verify each distros.json entry (glibc from `ldd --version`). null = no official image; checked through its base distro instead.",
+  "ubuntu:20.04": "ubuntu:20.04",
+  "ubuntu:22.04": "ubuntu:22.04",
+  "ubuntu:24.04": "ubuntu:24.04",
+  "debian:11": "debian:11",
+  "debian:12": "debian:12",
+  "debian:13": "debian:13",
+  "mint:21": null,
+  "mint:22": null,
+  "fedora:41": "fedora:41",
+  "fedora:42": "fedora:42",
+  "fedora:43": "fedora:43",
+  "rhel:8": "rockylinux:8",
+  "rhel:9": "rockylinux:9",
+  "rhel:10": "almalinux:10",
+  "opensuse:tumbleweed": "opensuse/tumbleweed",
+  "arch:rolling": "archlinux:latest",
+  "alpine:3.20": "alpine:3.20",
+  "alpine:3.21": "alpine:3.21"
+}

@@ -1,0 +1,51 @@
+name: verify-distros
+# Checks every glibc version in src/transpose/data/distros.json against the
+# distro's official container image. Rolling/musl entries (glibc null) must
+# really be rolling or musl: the job just records what the image ships.
+on:
+  pull_request:
+    paths: ["src/transpose/data/distros.json", "scripts/distro-images.json"]
+  push:
+    branches: [main]
+    paths: ["src/transpose/data/distros.json", "scripts/distro-images.json"]
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: m
+        run: echo "matrix=$(python3 scripts/distro_matrix.py)" >> "$GITHUB_OUTPUT"
+  verify:
+    needs: matrix
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.matrix.outputs.matrix) }}
+    container: ${{ matrix.image }}
+    steps:
+      - name: Compare glibc
+        shell: sh
+        run: |
+          line=$(ldd --version 2>&1 | head -n1 || true)
+          echo "${{ matrix.key }} (${{ matrix.image }}): $line"
+          case "$line" in
+            *musl*) have=musl ;;
+            *) have=$(echo "$line" | grep -oE '[0-9]+\.[0-9]+' | tail -n1) ;;
+          esac
+          want="${{ matrix.glibc }}"
+          if [ -z "$want" ]; then
+            echo "distros.json says rolling/musl; image ships: $have"
+            exit 0
+          fi
+          if [ "$have" != "$want" ]; then
+            echo "::error::${{ matrix.key }}: distros.json says glibc $want, image ships $have"
+            exit 1
+          fi
+          echo "OK glibc $have"
