@@ -11,7 +11,7 @@ Legend: [x] done · [~] in progress · [ ] open. Units are defined in docs/SPEC.
 - [x] prepare → report → write pipeline (`convert.py`), CLI (`cli.py`)
 - [x] Portable tarball reader/writer (reference format)
 - [x] Gates: ruff, mypy strict, pytest (`scripts/check.sh`), CI
-- [ ] Verify every glibc version in distros.json against the official container image (`ldd --version`)
+- [x] Verify every glibc version in distros.json against the official container image (`ldd --version`) — CI `verify-distros`, all 16 images match (2027-01-01), reruns weekly
 - [ ] Add openSUSE Leap, Fedora rawhide, Ubuntu interim releases once verified
 
 ## AI help for RED results
