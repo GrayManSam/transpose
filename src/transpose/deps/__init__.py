@@ -429,7 +429,16 @@ def map_relations(
 
 
 def _drop_covered(deps: list[Dependency]) -> list[Dependency]:
-    """Drop a bare ``name`` when a versioned ``name op version`` is also there:
-    the bound says everything the bare name did."""
-    bounded = {d.name for d in deps if d.op and not d.alternatives}
-    return [d for d in deps if d.op or d.alternatives or d.name not in bounded]
+    """Drop what another entry already says: a bare ``name`` next to a bound
+    ``name op version``, and an OR group one of whose choices is required alone
+    (``bash | dash`` next to ``bash``)."""
+    single = {d for d in deps if not d.alternatives}
+    bounded = {d.name for d in single if d.op}
+
+    def covered(d: Dependency) -> bool:
+        if not d.alternatives:
+            return not d.op and d.name in bounded
+        first = Dependency(d.name, d.op, d.version)
+        return any(c in single for c in (first, *d.alternatives))
+
+    return [d for d in deps if not covered(d)]

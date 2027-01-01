@@ -149,7 +149,9 @@ def prepare(
         for note in writer.preview(pkg, opts):
             pkg.note(note)
         if target is not None:  # SPEC 3: the report says how to install unsigned output
-            command = target.install_local.format(path=writer.file_name(pkg, opts))
+            # the file as it will sit in the output folder; apt needs the ./ to see a path
+            local = shlex.quote("./" + writer.file_name(pkg, opts))
+            command = target.install_local.format(path=local)
             pkg.note(f"The package is unsigned; install it with: {command}", info=True)
         report = compat.assess(pkg, target, mapping) if target else None
     except BaseException:

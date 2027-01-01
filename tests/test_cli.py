@@ -201,7 +201,7 @@ def test_writer_notes_and_install_command_reach_stdout(
     apk = out_dir / "hello-1.2.3-r1.apk"
     report, _, after = out.partition(f"Wrote {apk}")
     # SPEC U3.2 / 3: the report, shown before writing, says how to install it
-    assert "install it with: sudo apk add --allow-untrusted hello-1.2.3-r1.apk" in report
+    assert "install it with: sudo apk add --allow-untrusted ./hello-1.2.3-r1.apk" in report
     assert "OR group" in report  # a writer note, known before writing
     assert f"Install with: sudo apk add --allow-untrusted {apk.absolute()}" in after
 

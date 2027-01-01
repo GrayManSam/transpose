@@ -497,3 +497,10 @@ def test_real_fedora_requires_map_without_leftovers(to: str) -> None:
     left = [k for k, r in rows.items() if r.how in ("unmapped", "missing", "identity")]
     assert left == []
     assert rows["rtld(GNU_HASH)"].how == "dropped"
+
+
+def test_an_or_group_next_to_one_of_its_choices_alone_is_dropped() -> None:
+    pkg, _rows = _map(
+        Format.RPM, [D("bash", alternatives=(D("dash"),)), D("/bin/sh")], "arch:rolling"
+    )
+    assert pkg.relations[Relation.DEPENDS] == [D("bash")]
