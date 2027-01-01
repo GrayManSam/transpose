@@ -1,0 +1,98 @@
+"""Guards every reader uses before a byte of a package touches the disk.
+
+Packages are untrusted input. A hostile archive can try to write outside the
+staging directory (``../../etc/passwd``, absolute paths, symlink-then-write
+tricks), create device nodes, or expand into a disk-filling bomb. Readers
+route every entry through :func:`staged_path` and :class:`ExtractBudget`.
+"""
+
+from __future__ import annotations
+
+import posixpath
+import stat
+from dataclasses import dataclass
+from pathlib import Path
+
+from .model import UnsafePackageError
+
+DEFAULT_MAX_TOTAL = 8 * 1024**3  # 8 GiB unpacked
+DEFAULT_MAX_ENTRIES = 500_000
+
+
+def normalize_member(name: str) -> str:
+    """Turn an archive member name into a clean absolute install path.
+
+    ``./usr/bin/x`` and ``usr/bin/x`` both become ``/usr/bin/x``. Raises
+    :class:`UnsafePackageError` for anything that climbs out of the root.
+    """
+    if "\x00" in name:
+        raise UnsafePackageError(f"member name contains NUL: {name!r}")
+    cleaned = name.lstrip("/")
+    if cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    parts = [p for p in cleaned.split("/") if p not in ("", ".")]
+    if any(p == ".." for p in parts):
+        raise UnsafePackageError(f"member escapes the package root: {name!r}")
+    return "/" + "/".join(parts)
+
+
+def staged_path(root: Path, install_path: str) -> Path:
+    """Where ``install_path`` lives inside the staging ``root``.
+
+    Resolves parents so a symlink planted earlier in the archive cannot
+    redirect a later write outside ``root``.
+    """
+    clean = normalize_member(install_path)
+    target = root / clean.lstrip("/")
+    root_real = root.resolve()
+    parent_real = target.parent.resolve()
+    if parent_real != root_real and root_real not in parent_real.parents:
+        raise UnsafePackageError(f"{install_path!r} resolves outside the staging area")
+    return target
+
+
+def check_symlink_target(install_path: str, link_target: str) -> None:
+    """Symlinks may point anywhere on the *installed* system; that is normal
+    (``/usr/lib/libfoo.so -> libfoo.so.1``). We only refuse empty or NUL
+    targets here; :func:`staged_path` stops writes *through* them."""
+    if not link_target or "\x00" in link_target:
+        raise UnsafePackageError(f"bad symlink target for {install_path!r}")
+
+
+def check_hardlink_target(link_target: str) -> str:
+    """Hard links must stay inside the package; returns the clean path."""
+    return normalize_member(link_target)
+
+
+def refuse_special(install_path: str, mode: int) -> None:
+    """Device nodes, FIFOs and sockets have no business in an app package."""
+    if stat.S_ISCHR(mode) or stat.S_ISBLK(mode) or stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode):
+        raise UnsafePackageError(f"{install_path!r} is a device node, FIFO or socket")
+
+
+def safe_mode(mode: int) -> int:
+    """Permission bits to use on the staged copy (setuid/setgid stripped on
+    disk; the manifest keeps the original so writers can restore it)."""
+    return stat.S_IMODE(mode) & 0o777 | 0o200  # owner-writable so cleanup works
+
+
+@dataclass(slots=True)
+class ExtractBudget:
+    """Stops decompression bombs: a cap on total bytes and entry count."""
+
+    max_total: int = DEFAULT_MAX_TOTAL
+    max_entries: int = DEFAULT_MAX_ENTRIES
+    total: int = 0
+    entries: int = 0
+
+    def take(self, size: int) -> None:
+        self.entries += 1
+        self.total += max(size, 0)
+        if self.entries > self.max_entries:
+            raise UnsafePackageError(f"more than {self.max_entries} entries; refusing")
+        if self.total > self.max_total:
+            raise UnsafePackageError(f"unpacks to more than {self.max_total} bytes; refusing")
+
+
+def join_install(base: str, name: str) -> str:
+    return normalize_member(posixpath.join(base, name))

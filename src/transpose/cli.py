@@ -1,0 +1,124 @@
+"""Command line. ``transpose`` with no arguments opens the wizard."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from . import __version__, convert, distros
+from .formats import readable, writable
+from .model import TransposeError
+
+EXIT_OK, EXIT_ERROR, EXIT_RED = 0, 1, 3
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="transpose",
+        description="Convert Linux packages between distros. Run with no arguments for the wizard.",
+    )
+    p.add_argument("--version", action="version", version=f"transpose {__version__}")
+    sub = p.add_subparsers(dest="cmd")
+
+    c = sub.add_parser("convert", help="convert a package file")
+    c.add_argument("package", type=Path)
+    c.add_argument(
+        "--to",
+        required=True,
+        help="a format (deb, rpm, arch, apk, tarball) or a distro like ubuntu:24.04",
+    )
+    c.add_argument("-o", "--out", type=Path, default=Path.cwd(), help="output directory")
+    c.add_argument("--no-scripts", action="store_true", help="drop maintainer scripts")
+    c.add_argument("--force", action="store_true", help="write even when the report is red")
+
+    i = sub.add_parser("inspect", help="show what is inside a package")
+    i.add_argument("package", type=Path)
+    i.add_argument("--json", action="store_true")
+
+    sub.add_parser("targets", help="list target distros and formats")
+    sub.add_parser("wizard", help="open the TUI wizard")
+    return p
+
+
+def _cmd_convert(a: argparse.Namespace) -> int:
+    with convert.prepare(a.package, a.to) as plan:
+        if plan.report:
+            print(f"Target {plan.report.target.label}: {plan.report.verdict.value.upper()}")
+            for f in plan.report.findings:
+                print(f"  [{f.verdict.value}] {f.title}")
+                if f.detail:
+                    print(f"      {f.detail}")
+                if f.fix:
+                    print(f"      -> {f.fix}")
+            if plan.report.verdict.value == "red" and not a.force:
+                print("Not written: the report is red. Use --force to write anyway.")
+                return EXIT_RED
+        out = plan.write(a.out, keep_scripts=not a.no_scripts)
+        print(f"Wrote {out}")
+    return EXIT_OK
+
+
+def _cmd_inspect(a: argparse.Namespace) -> int:
+    pkg = convert.inspect(a.package)
+    info = {
+        "format": pkg.source_format.value if pkg.source_format else None,
+        "name": pkg.name,
+        "version": pkg.full_version,
+        "arch": pkg.arch,
+        "summary": pkg.summary,
+        "license": pkg.license,
+        "url": pkg.url,
+        "relations": {r.value: [str(d) for d in ds] for r, ds in pkg.relations.items() if ds},
+        "scripts": sorted(pkg.scripts.present()),
+        "files": len(pkg.files),
+        "installed_size": pkg.installed_size(),
+        "notes": pkg.notes,
+    }
+    if a.json:
+        print(json.dumps(info, indent=2))
+    else:
+        for k, v in info.items():
+            print(f"{k:>15}: {v}")
+    return EXIT_OK
+
+
+def _cmd_targets() -> int:
+    print("Reads :", ", ".join(f.value for f in readable()) or "(none yet)")
+    print("Writes:", ", ".join(f.value for f in writable()) or "(none yet)")
+    host = distros.detect_host()
+    print("This machine:", host.label if host else "unknown")
+    for d in distros.all_distros():
+        print(f"  {d.key:<22} {d.format.value:<5} {d.label}")
+    return EXIT_OK
+
+
+def _cmd_wizard() -> int:
+    try:
+        from .tui.app import run
+    except ImportError:
+        print("The wizard needs Textual: pip install 'transpose-pkg[tui]'", file=sys.stderr)
+        return EXIT_ERROR
+    return run()
+
+
+def main(argv: list[str] | None = None) -> int:
+    a = _parser().parse_args(argv)
+    try:
+        if a.cmd is None or a.cmd == "wizard":
+            return _cmd_wizard()
+        if a.cmd == "convert":
+            return _cmd_convert(a)
+        if a.cmd == "inspect":
+            return _cmd_inspect(a)
+        if a.cmd == "targets":
+            return _cmd_targets()
+    except TransposeError as e:
+        print(f"transpose: {e}", file=sys.stderr)
+        return EXIT_ERROR
+    return EXIT_ERROR
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

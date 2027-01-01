@@ -1,0 +1,58 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "transpose-pkg"
+version = "0.0.1a0"
+description = "Convert Linux packages between distros (rpm, deb, Arch, Alpine apk, tarball) from a calm TUI wizard or the command line"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+authors = [{ name = "GrayManSam" }]
+keywords = ["rpm", "deb", "pacman", "apk", "alien", "packaging", "linux", "converter", "tui"]
+classifiers = [
+  "Environment :: Console",
+  "Intended Audience :: System Administrators",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Topic :: System :: Archiving :: Packaging",
+  "Topic :: System :: Software Distribution",
+]
+dependencies = []
+
+[project.optional-dependencies]
+tui = ["textual>=8.2.8,<9"]
+zstd = ["zstandard>=0.23; python_version < '3.14'"]
+dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.11"]
+
+[project.scripts]
+transpose = "transpose.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/GrayManSam/transpose"
+Issues = "https://github.com/GrayManSam/transpose/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+transpose = ["py.typed", "data/*.json", "deps/data/*.json", "tui/*.tcss"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM"]
+ignore = ["S101", "S603", "S607"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+packages = ["transpose"]
+mypy_path = "src"
