@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shutil
 from pathlib import Path
 
@@ -115,6 +116,14 @@ def test_symlinks_are_not_followed(tmp_path: Path) -> None:
     assert is_elf(real) and not is_elf(link)
     with pytest.raises(ElfError):
         read_elf(link)
+
+
+def test_fifo_is_not_opened(tmp_path: Path) -> None:
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    assert not is_elf(fifo)  # would block forever if it were opened
+    with pytest.raises(ElfError):
+        read_elf(fifo)
 
 
 HOST = [Path("/usr/bin/ls"), Path("/usr/bin/bash"), Path("/usr/lib64/libc.so.6")]

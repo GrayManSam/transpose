@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from functools import cache
 from importlib import resources
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from ..model import TransposeError
 
@@ -110,28 +110,43 @@ def highest_version(names: Iterable[str], prefix: str) -> str:
     return best
 
 
+def _open_regular(path: Path) -> BinaryIO | None:
+    """Open ``path`` for reading only if it is a regular file, else None.
+
+    lstat first so FIFOs and device nodes are never opened (opening a FIFO
+    blocks, opening some devices has side effects); O_NOFOLLOW and O_NONBLOCK
+    plus an fstat re-check close the race if the path is swapped meanwhile.
+    """
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return None
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    f = os.fdopen(fd, "rb")
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        f.close()
+        return None
+    return f
+
+
 def is_elf(path: Path) -> bool:
     """True when ``path`` is a regular file (not a symlink) starting with the ELF magic."""
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    except OSError:
+    f = _open_regular(path)
+    if f is None:
         return False
-    with os.fdopen(fd, "rb") as f:
-        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-            return False
+    with f:
         return f.read(4) == MAGIC
 
 
 def read_elf(path: Path) -> ElfInfo:
     """Parse the ELF file at ``path`` without following symlinks."""
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    except OSError as e:
-        raise ElfError(f"{path}: cannot open: {e.strerror}") from e
-    with os.fdopen(fd, "rb") as f:
-        st = os.fstat(f.fileno())
-        if not stat.S_ISREG(st.st_mode) or st.st_size < len(MAGIC):
-            raise ElfError(f"{path}: not a regular ELF file")
+    f = _open_regular(path)
+    if f is None:
+        raise ElfError(f"{path}: not a regular file")
+    with f:
+        if os.fstat(f.fileno()).st_size < len(MAGIC):
+            raise ElfError(f"{path}: not an ELF file")
         with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
             try:
                 return parse_elf(data)
