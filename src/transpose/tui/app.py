@@ -108,8 +108,6 @@ class WizardApp(App[int]):
             return
         if isinstance(screen, ReportScreen):
             self.state.drop_plan()
-        elif isinstance(screen, DoneScreen):
-            self.state.written = None
         elif isinstance(screen, PackageScreen):
             self.state.path = self.state.package = None
         self.pop_screen()

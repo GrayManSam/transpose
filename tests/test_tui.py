@@ -362,6 +362,26 @@ def test_quit_asks_only_when_a_check_would_be_lost(
     assert not out_dir.exists()
 
 
+def test_quit_after_writing_needs_no_confirm(pkg_dir: Path, pkg_file: Path, out_dir: Path) -> None:
+    """Back from Done to the report: the file is written, so quitting loses nothing."""
+    app = make_app(pkg_dir, out_dir)
+
+    async def body(pilot: Pilot[int]) -> None:
+        await to_report(pilot, pkg_file)
+        await pilot.press("w")
+        await settle(pilot)
+        assert isinstance(app.screen, DoneScreen)
+        await pilot.press("escape")
+        assert isinstance(app.screen, ReportScreen)
+        await pilot.press("q")
+        await pilot.pause()
+        assert not isinstance(app.screen, ConfirmModal)
+
+    drive(app, body)
+    assert app.return_code == 0
+    assert (out_dir / OUT_NAME).is_file()
+
+
 def test_quit_on_package_step_needs_no_confirm(
     pkg_dir: Path, pkg_file: Path, out_dir: Path
 ) -> None:
@@ -680,14 +700,28 @@ def test_every_step_fits_80x24(pkg_dir: Path, pkg_file: Path, out_dir: Path) -> 
             w = app.screen.query_one(sel)
             assert inside(w.region), f"{type(app.screen).__name__} {sel} at {w.region}"
 
+    async def help_fits() -> None:
+        await pilot_ref[0].press("f1")
+        assert isinstance(app.screen, HelpModal)
+        visible(".modal-title", ".modal-text", ".modal-hint")
+        box = app.screen.query_one(".modal-box").content_region
+        hint = app.screen.query_one(".modal-hint").region
+        assert hint.height == 1 and hint.bottom <= box.bottom, f"hint {hint} box {box}"
+        await pilot_ref[0].press("escape")
+
+    pilot_ref: list[Pilot[int]] = []
+
     async def body(pilot: Pilot[int]) -> None:
+        pilot_ref.append(pilot)
         visible("#stepbar", "#path", "#tree", "Footer")
+        await help_fits()
         await open_file(pilot, pkg_file)
         visible("#stepbar", "#card", "Footer")
         await pilot.press("enter")
         visible("#stepbar", "#targets", "#describe", "Footer")
         await pick_target(pilot, "ubuntu:24.04")
         visible("#stepbar", "#verdict", "#out-dir", "#will-write", "#write", "Footer")
+        await help_fits()
         await pilot.press("escape")
         await pick_target(pilot, "tarball")
         await pilot.press("w")
