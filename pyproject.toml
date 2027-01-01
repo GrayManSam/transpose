@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "transpose-pkg"
-version = "0.0.1a"
+version = "0.0.2a"
 description = "Convert Linux packages between distros (rpm, deb, Arch, Alpine apk, tarball) from a calm TUI wizard or the command line"
 readme = "README.md"
 requires-python = ">=3.12"

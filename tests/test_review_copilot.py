@@ -53,12 +53,28 @@ def _sh(
 
 
 def test_attrs_fallback_strips_setuid(sample_package: Package, tmp_path: Path) -> None:
-    """install.sh as root falls back to 0:0 for unknown owners; it must drop
-    setuid/setgid bits when it does. Checked on the script text because the
-    tests do not run as root."""
+    """Pretend to be root (fake ``id``), with a ``chown`` that only knows 0:0,
+    and check the installed file really loses its setuid bit."""
+    root = sample_package.payload_root
+    assert root is not None
+    (root / "usr/bin/su2").write_text("s")
+    sample_package.files.append(
+        FileEntry("/usr/bin/su2", FileKind.FILE, 0o4755, owner="nosuchuser", size=1)
+    )
     top = _unpacked(sample_package, tmp_path)
-    script = (top / "install.sh").read_text()
-    assert "strip setuid" in script and 'mode="0${mode#?}"' in script
+    fake = tmp_path / "fakebin"
+    fake.mkdir()
+    (fake / "id").write_text("#!/bin/sh\necho 0\n")
+    (fake / "chown").write_text('#!/bin/sh\n[ "$2" = 0:0 ] || [ "$2" = root:root ]\n')
+    for f in fake.iterdir():
+        f.chmod(0o755)
+    prefix = tmp_path / "pfx"
+    env = {"PREFIX": str(prefix), "PATH": f"{fake}:{os.environ['PATH']}"}
+    r = _sh(top, "install.sh", env)
+    assert r.returncode == 0, r.stderr
+    assert "nosuchuser" in r.stderr
+    assert (prefix / "usr/bin/su2").stat().st_mode & 0o7777 == 0o755
+    assert (prefix / "usr/bin/hello").stat().st_mode & 0o7777 == 0o755
 
 
 # #6 ─ an existing directory where a file goes is a conflict ────────────────
@@ -92,7 +108,7 @@ def test_install_uses_umask_022_and_records_parents(
     )
     assert r.returncode == 0, r.stderr
     assert (prefix / "usr/share/doc").stat().st_mode & 0o777 == 0o755
-    _sh(top, "uninstall.sh", {})
+    _sh(top, "uninstall.sh", {"PREFIX": str(prefix)})
     assert not (prefix / "usr").exists()
 
 
@@ -105,7 +121,7 @@ def test_existing_config_file_is_kept(sample_package: Package, tmp_path: Path) -
     assert r.returncode == 0, r.stderr
     assert (prefix / "etc/hello.conf").read_text() == "edited by the user\n"
     assert (prefix / "etc/hello.conf.transpose-new").read_text() == "greeting=hi\n"
-    _sh(top, "uninstall.sh", {})
+    _sh(top, "uninstall.sh", {"PREFIX": str(prefix)})
     assert (prefix / "etc/hello.conf").read_text() == "edited by the user\n"
 
 
@@ -114,7 +130,7 @@ def test_reinstall_keeps_records(sample_package: Package, tmp_path: Path) -> Non
     prefix = tmp_path / "pfx"
     assert _sh(top, "install.sh", {"PREFIX": str(prefix)}).returncode == 0
     assert _sh(top, "install.sh", {"PREFIX": str(prefix)}).returncode == 0
-    _sh(top, "uninstall.sh", {})
+    _sh(top, "uninstall.sh", {"PREFIX": str(prefix)})
     assert not (prefix / "usr").exists()
 
 

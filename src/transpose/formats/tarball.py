@@ -42,7 +42,14 @@ from ..model import (
     TransposeError,
     UnsafePackageError,
 )
-from ._tar import CORRUPT, ZSTD_MAGIC, add_payload, bytes_member, open_tar_limited, stage_members
+from ._tar import (
+    CORRUPT,
+    add_payload,
+    bytes_member,
+    looks_like_tar,
+    open_tar_limited,
+    stage_members,
+)
 from .base import WriteOptions
 
 MANIFEST = "transpose.json"
@@ -56,10 +63,14 @@ INSTALL_SH = r"""#!/bin/sh
 # Made by transpose. Copies payload/ into PREFIX (default: /) and applies the
 # owners and modes listed in attrs.txt ("mode owner group flag path"; flag c =
 # config file). The original package's maintainer scripts are NOT run; they
-# are in scripts/ for you to read.
+# are in scripts/ for you to read. What is installed is recorded in
+# PREFIX/var/lib/transpose/<package>.files, which uninstall.sh reads.
+# Extract this bundle somewhere only you (or root) can write before using sudo.
 set -eu
 umask 022
+pkgid='@ID@'
 here=$(cd "$(dirname "$0")" && pwd)
+die() { echo "install.sh: $*" >&2; exit 1; }
 prefix=${PREFIX:-/}
 case "$prefix" in /*) ;; *) prefix="$(pwd)/$prefix" ;; esac   # before any cd
 prefix=${prefix%/}
@@ -69,69 +80,132 @@ if [ "$root" -eq 0 ] && [ -z "$prefix" ]; then
   echo "Run as root (sudo), or set PREFIX=\$HOME/.local for a user install." >&2
   exit 1
 fi
-list="$here/installed-files.txt"
-if [ -f "$list" ]; then
-  old=$(sed -n 's/^prefix //p' "$list" | head -n 1)
-  if [ "$old" != "${prefix:-/}" ]; then
-    echo "Already installed into $old; run uninstall.sh first." >&2
-    exit 1
+mkdir -p "${prefix:-/}"
+real=$(cd "${prefix:-/}" && pwd -P)
+# inside DIR: DIR exists and, after following symlinks, is still in the prefix
+inside() {
+  r=$(cd "$1" 2>/dev/null && pwd -P) || return 1
+  [ "$real" = / ] && return 0
+  case "$r/" in "$real"/*) return 0 ;; esac
+  return 1
+}
+for d in "$prefix/var" "$prefix/var/lib" "$prefix/var/lib/transpose"; do
+  if [ -e "$d" ] || [ -L "$d" ]; then
+    inside "$d" || die "$d is not a folder inside ${prefix:-/}; refusing"
+  else
+    mkdir "$d"
   fi
+done
+list="$prefix/var/lib/transpose/$pkgid.files"
+if [ -e "$list" ] || [ -L "$list" ]; then
+  if [ ! -f "$list" ] || [ -L "$list" ] || [ ! -O "$list" ]; then
+    die "$list is not a plain file owned by you; refusing"
+  fi
+  [ "$(sed -n 's/^prefix //p' "$list")" = "${prefix:-/}" ] || die "$list names another prefix"
 else
   printf 'prefix %s\n' "${prefix:-/}" > "$list"
 fi
-record() { grep -qxF -- "$1" "$list" || printf '%s\n' "$1" >> "$list"; }
+printf '%s\n' "${prefix:-/}" 2>/dev/null > "$here/installed-prefix.txt" || true
+has() { grep -qxF -- "$1" "$list"; }
+record() { has "$1" || printf '%s\n' "$1" >> "$list"; }
+sum() { sha256sum < "$1" | cut -c1-64; }
+# the checksum recorded when this package last installed config file $1
+recorded_sum() {
+  P="$1" awk 'BEGIN { p = ENVIRON["P"] }
+    $1 == "s" && substr($0, 68) == p { d = $2 }
+    END { print d }' "$list"
+}
+pending=$(mktemp)
+trap 'rm -f "$pending"' EXIT
 cd "$here/payload"
 while read -r mode owner group flag path; do
   src=".$path"
   dst="$prefix$path"
+  parent=$(dirname "$dst")
+  inside "$parent" || die "$parent is missing or leads outside ${prefix:-/}; nothing more installed"
   if [ -d "$src" ] && [ ! -L "$src" ]; then
     [ -d "$dst" ] && continue          # never re-own or re-mode an existing directory
     if [ -e "$dst" ] || [ -L "$dst" ]; then
-      echo "conflict: $dst exists and is not a directory; nothing more installed" >&2
-      exit 1
+      die "conflict: $dst exists and is not a directory; nothing more installed"
     fi
-    mkdir -p "$dst"
+    mkdir "$dst"
     record "d $path"
   else
     if [ -d "$dst" ] && [ ! -L "$dst" ]; then
-      echo "conflict: $dst is a directory; nothing more installed" >&2
-      exit 1
+      die "conflict: $dst is a directory; nothing more installed"
     fi
     exists=0
-    { [ -e "$dst" ] || [ -L "$dst" ]; } && exists=1
-    if [ "$flag" = c ] && [ "$exists" -eq 1 ] && ! grep -qxF -- "f $path" "$list"; then
-      dst="$dst.transpose-new"
-      echo "kept your $prefix$path; the package's version is $dst" >&2
+    if [ -e "$dst" ] || [ -L "$dst" ]; then exists=1; fi
+    if [ "$flag" = c ] && [ "$exists" -eq 1 ]; then
+      if [ -L "$dst" ] || [ "$(sum "$dst")" != "$(recorded_sum "$path")" ]; then
+        dst="$dst.transpose-new"          # yours, or edited since: keep it
+        if { [ -e "$dst" ] || [ -L "$dst" ]; } && ! has "f ${dst#"$prefix"}"; then
+          die "conflict: $dst exists and was not made by this package"
+        fi
+        echo "kept your $prefix$path; the package's version is $dst" >&2
+      fi
+    elif [ "$exists" -eq 1 ] && ! has "f $path" && [ "${OVERWRITE:-0}" != 1 ]; then
+      die "conflict: $dst exists and was not installed by this package (OVERWRITE=1 replaces it)"
     fi
-    mkdir -p "$(dirname "$dst")"
     rm -f "$dst"
     cp -P "$src" "$dst"
     record "f ${dst#"$prefix"}"
+    if [ "$flag" = c ] && [ "$dst" = "$prefix$path" ]; then
+      printf 's %s %s\n' "$(sum "$dst")" "$path" >> "$list"
+    fi
   fi
   if [ "$root" -eq 1 ]; then
     if ! chown -h "$owner:$group" "$dst" 2>/dev/null; then
       # no such user/group here: use root, and strip setuid/setgid so an
-      # unknown owner can never turn into a setuid-root program
+      # unknown owner can never turn into a setuid-root program (strip setuid)
       echo "warning: $owner:$group does not exist; $dst is root-owned without setuid/setgid" >&2
       chown -h 0:0 "$dst"
       mode="0${mode#?}"
     fi
   fi
-  [ -L "$dst" ] || chmod "$mode" "$dst"   # after chown, which clears setuid
+  if [ -d "$dst" ] && [ ! -L "$dst" ]; then
+    printf '%s %s\n' "$mode" "$dst" >> "$pending"   # directory modes last, deepest first
+  elif [ ! -L "$dst" ]; then
+    chmod "$mode" "$dst"                             # after chown, which clears setuid
+  fi
 done < "$here/attrs.txt"
-echo "Installed into ${prefix:-/}. Remove with: $here/uninstall.sh"
+# directory modes last, deepest first, so a read-only folder can still be filled
+awk '{ a[NR] = $0 } END { for (i = NR; i > 0; i--) print a[i] }' "$pending" |
+  while read -r mode dir; do chmod "$mode" "$dir"; done
+echo "Installed into ${prefix:-/}. Remove with: PREFIX=${prefix:-/} $here/uninstall.sh"
 """
 
 UNINSTALL_SH = r"""#!/bin/sh
-# Removes what install.sh recorded, from the prefix install.sh recorded:
-# files first, then the directories it created, deepest first, if empty.
-# Records that are not plain absolute paths are ignored.
+# Removes what install.sh recorded in PREFIX/var/lib/transpose/<package>.files:
+# files first (config files you edited are kept), then the directories it
+# created, deepest first, if empty. PREFIX defaults to where install.sh said it
+# installed, then to /. The record must be a plain file owned by you.
 set -eu
+pkgid='@ID@'
 here=$(cd "$(dirname "$0")" && pwd)
-list="$here/installed-files.txt"
-[ -f "$list" ] || { echo "nothing recorded in $list" >&2; exit 1; }
-prefix=$(sed -n 's/^prefix //p' "$list" | head -n 1)
+die() { echo "uninstall.sh: $*" >&2; exit 1; }
+prefix=${PREFIX:-}
+if [ -z "$prefix" ] && [ -f "$here/installed-prefix.txt" ]; then
+  prefix=$(head -n 1 "$here/installed-prefix.txt")
+fi
+prefix=${prefix:-/}
+case "$prefix" in /*) ;; *) die "PREFIX must be an absolute path" ;; esac
 prefix=${prefix%/}
+real=$(cd "${prefix:-/}" 2>/dev/null && pwd -P) || die "no such prefix: ${prefix:-/}"
+inside() {
+  r=$(cd "$1" 2>/dev/null && pwd -P) || return 1
+  [ "$real" = / ] && return 0
+  case "$r/" in "$real"/*) return 0 ;; esac
+  return 1
+}
+list="$prefix/var/lib/transpose/$pkgid.files"
+inside "$prefix/var/lib/transpose" || die "nothing recorded under ${prefix:-/}"
+if [ ! -f "$list" ] || [ -L "$list" ]; then die "nothing recorded at $list"; fi
+[ -O "$list" ] || die "$list is not owned by you; refusing"
+named=$(sed -n 's/^prefix //p' "$list")
+if [ "$(grep -c '^prefix ' "$list")" -ne 1 ] || [ "$named" != "${prefix:-/}" ]; then
+  die "$list does not name exactly this prefix; refusing"
+fi
 safe() {
   case "$1" in
     /*) ;;
@@ -142,13 +216,32 @@ safe() {
   esac
   return 0
 }
+sum() { sha256sum < "$1" | cut -c1-64; }
+recorded_sum() {
+  P="$1" awk 'BEGIN { p = ENVIRON["P"] }
+    $1 == "s" && substr($0, 68) == p { d = $2 }
+    END { print d }' "$list"
+}
 grep '^f ' "$list" | cut -c3- | while IFS= read -r p; do
-  if safe "$p"; then rm -f -- "$prefix$p"; fi
+  if ! safe "$p"; then continue; fi
+  dst="$prefix$p"
+  if ! inside "$(dirname "$dst")"; then
+    echo "skipped $dst: it is outside ${prefix:-/}" >&2
+    continue
+  fi
+  want=$(recorded_sum "$p")
+  if [ -n "$want" ] && [ -f "$dst" ] && [ ! -L "$dst" ] && [ "$(sum "$dst")" != "$want" ]; then
+    echo "kept your edited $dst" >&2
+    continue
+  fi
+  rm -f -- "$dst"
 done
 grep '^d ' "$list" | cut -c3- | sort -r | while IFS= read -r p; do
-  if safe "$p"; then rmdir -- "$prefix$p" 2>/dev/null || true; fi
+  if safe "$p" && inside "$prefix$p"; then rmdir -- "$prefix$p" 2>/dev/null || true; fi
 done
-echo "Removed the files listed in $list from ${prefix:-/}."
+rm -f -- "$list"
+rm -f -- "$here/installed-prefix.txt" 2>/dev/null || true
+echo "Removed ${pkgid} from ${prefix:-/}."
 """
 
 
@@ -156,7 +249,7 @@ class TarballReader:
     format = Format.TARBALL
 
     def sniff(self, path: Path, head: bytes) -> bool:
-        if not head.startswith(ZSTD_MAGIC) and not _is_tar(path):
+        if not looks_like_tar(head):  # no unbounded tarfile.is_tarfile() probe
             return False
         try:
             with path.open("rb") as fh, open_tar_limited(fh, SNIFF_BYTES) as tar:
@@ -173,7 +266,11 @@ class TarballReader:
         found: list[tuple[str, bytes]] = []
 
         def is_manifest(ipath: str) -> bool:
-            return _manifest_top(ipath) is not None
+            if _manifest_top(ipath) is None:
+                return False
+            if found:  # refuse before reading a second body into memory
+                raise UnsafePackageError(f"{path.name}: more than one {MANIFEST}")
+            return True
 
         def grab(ipath: str, _m: tarfile.TarInfo, data: bytes | None) -> None:
             if data is None:
@@ -226,7 +323,7 @@ class TarballReader:
             staging.mkdir()
         try:
             manifest = json.loads(data.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as e:
+        except (ValueError, RecursionError) as e:  # bad UTF-8/JSON, 5000-digit ints
             raise TransposeError(f"{MANIFEST} is not valid JSON: {e}") from e
         return _from_manifest(manifest, staging, on_disk)
 
@@ -235,10 +332,11 @@ class TarballWriter:
     format = Format.TARBALL
 
     def file_name(self, pkg: Package, opts: WriteOptions) -> str:
-        """``name-[epoch_]version[-release].arch.tar.gz`` (epoch kept so two
-        epochs of one version never collide)."""
+        """``name-[epoch%3a]version[-release].arch.tar.gz``. The epoch is
+        written as apt writes it in /var/cache/apt/archives (``%3a`` for ``:``);
+        ``%`` is never part of a version, so no two identities share a name."""
         safety.check_identity(pkg)
-        epoch = f"{pkg.epoch}_" if pkg.epoch else ""
+        epoch = f"{pkg.epoch}%3a" if pkg.epoch else ""
         release = f"-{pkg.release}" if pkg.release else ""
         return f"{pkg.name}-{epoch}{pkg.version}{release}.{pkg.arch}.tar.gz"
 
@@ -251,8 +349,9 @@ class TarballWriter:
             manifest = _to_manifest(pkg, keep_scripts=opts.keep_scripts)
             bytes_member(tar, top + MANIFEST, json.dumps(manifest, indent=2).encode())
             bytes_member(tar, top + ATTRS, attrs.encode())
-            bytes_member(tar, top + "install.sh", INSTALL_SH.encode(), 0o755)
-            bytes_member(tar, top + "uninstall.sh", UNINSTALL_SH.encode(), 0o755)
+            pkgid = top.rstrip("/")  # identity-checked: no quotes, spaces or slashes
+            for script, body in (("install.sh", INSTALL_SH), ("uninstall.sh", UNINSTALL_SH)):
+                bytes_member(tar, top + script, body.replace("@ID@", pkgid).encode(), 0o755)
             if opts.keep_scripts:
                 for name, body in pkg.scripts.present().items():
                     bytes_member(tar, f"{top}scripts/{name}", body.encode(), 0o644)
@@ -264,13 +363,6 @@ class TarballWriter:
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
-
-
-def _is_tar(path: Path) -> bool:
-    try:
-        return tarfile.is_tarfile(path)
-    except OSError:
-        return False
 
 
 def _manifest_top(ipath: str) -> str | None:
@@ -388,7 +480,7 @@ def _bool(m: dict[str, Any], key: str) -> bool:
 def _dep_from(j: Any, depth: int = 0) -> Dependency:
     if not isinstance(j, dict) or depth > 4:
         raise _Bad(f"{MANIFEST}: bad dependency entry")
-    alts = j.get("alternatives") or []
+    alts = j.get("alternatives", [])
     if not isinstance(alts, list):
         raise _Bad(f"{MANIFEST}: alternatives must be a list")
     try:
@@ -445,9 +537,9 @@ def _from_manifest(m: Any, staging: Path, on_disk: dict[str, FileEntry]) -> Pack
     version = m.get("transpose_manifest")
     if type(version) is not int or version != 1:
         raise _Bad(f"{MANIFEST}: unknown manifest version {m.get('transpose_manifest')!r}")
-    rels = m.get("relations") or {}
-    files = m.get("files") or []
-    scripts = m.get("scripts") or {}
+    rels = m.get("relations", {})  # no `or`: false, 0 and [] are wrong types, not "empty"
+    files = m.get("files", [])
+    scripts = m.get("scripts", {})
     if not isinstance(rels, dict) or not isinstance(files, list) or not isinstance(scripts, dict):
         raise _Bad(f"{MANIFEST}: relations, files and scripts have the wrong types")
     try:
@@ -459,7 +551,11 @@ def _from_manifest(m: Any, staging: Path, on_disk: dict[str, FileEntry]) -> Pack
         raise _Bad(f"{MANIFEST}: bad scripts")
     entries = [_file_from(f, on_disk) for f in files]
     listed = {e.path for e in entries}
+    if len(listed) != len(entries):
+        raise _Bad(f"{MANIFEST} lists the same path twice")
     extra = sorted(p for p in on_disk if p not in listed)
+    for p in extra:  # unlisted payload paths reach reports and prompts too
+        safety.check_listable(p)
     pkg = Package(
         name=_str(m, "name"),
         version=_str(m, "version"),

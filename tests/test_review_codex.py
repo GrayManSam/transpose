@@ -200,7 +200,7 @@ def test_uninstall_ignores_tampered_records(sample_package: Package, tmp_path: P
     victim = tmp_path / "victim"
     victim.write_text("x")
     rel = os.path.relpath(victim, prefix)
-    with (top / "installed-files.txt").open("a") as f:
+    with (prefix / "var/lib/transpose" / f"{top.name}.files").open("a") as f:
         f.write(f"f /{rel}\n")
     subprocess.run(["sh", str(top / "uninstall.sh")], check=True, capture_output=True, env=env)
     assert victim.exists()
@@ -233,7 +233,7 @@ def test_numeric_owner_keeps_its_id(sample_package: Package, tmp_path: Path) -> 
 
 def test_epoch_and_empty_release_in_file_name(sample_package: Package) -> None:
     sample_package.epoch = 2
-    assert WRITER.file_name(sample_package, WriteOptions()) == "hello-2_1.2.3-1.x86_64.tar.gz"
+    assert WRITER.file_name(sample_package, WriteOptions()) == "hello-2%3a1.2.3-1.x86_64.tar.gz"
     sample_package.epoch = 0
     sample_package.release = ""
     assert WRITER.file_name(sample_package, WriteOptions()) == "hello-1.2.3.x86_64.tar.gz"

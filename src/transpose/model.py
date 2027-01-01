@@ -28,7 +28,7 @@ class Format(enum.StrEnum):
 # Dependency names and versions end up inside control files and spec files,
 # so they may not contain whitespace or control characters (no line breaks
 # that could inject a new field or %macro line).
-_PLAIN = re.compile(r"[^\s\x00-\x1f\x7f]+")
+_PLAIN = re.compile(r"[!-~]+")  # printable ASCII, no spaces: all any format allows
 
 
 class Relation(enum.StrEnum):

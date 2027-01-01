@@ -22,7 +22,8 @@ Legend: [x] done · [~] in progress · [ ] open. Units are defined in docs/SPEC.
 ## Releases
 - [x] Tag-triggered GitHub release with wheel + sdist (`.github/workflows/release.yml`)
 - [x] v0.0.1a — core
-- [ ] v0.0.2a — formats, dependency mapping, wizard (agent build run 2027-01-01-transpose-v002)
+- [x] v0.0.2a — core hardening after three cross-vendor reviews (Codex, Copilot, Codex+Copilot verify)
+- [ ] v0.0.3a — formats, dependency mapping, wizard (agent build run 2027-01-01-transpose-v002)
 - [ ] PyPI: owner sets up a trusted publisher for `transpose-pkg` on pypi.org (no API tokens)
 
 ## U1 deb

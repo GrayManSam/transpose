@@ -56,6 +56,10 @@ def _cmd_convert(a: argparse.Namespace) -> int:
             if plan.report.verdict.value == "red" and not a.force:
                 print("Not written: the report is red. Use --force to write anyway.")
                 return EXIT_RED
+        elif plan.package.notes:  # no distro report (e.g. --to tarball): show the notes
+            print("Notes:")
+            for note in plan.package.notes:
+                print(f"  - {note}")
         out = plan.write(a.out, keep_scripts=not a.no_scripts)
         print(f"Wrote {out}")
     return EXIT_OK

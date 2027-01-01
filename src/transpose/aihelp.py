@@ -15,12 +15,14 @@ chooses to use.
 
 from __future__ import annotations
 
+import os
 import shlex
+import tempfile
 from pathlib import Path
 
 from . import safety
 from .compat import Report, Verdict
-from .model import Package
+from .model import Package, TransposeError
 
 HOW_TO_USE = (
     "Open this file in your AI coding assistant, or run:\n"
@@ -70,13 +72,16 @@ def fix_prompt(pkg: Package, report: Report, source: Path | None = None) -> str:
         "",
         "## Blockers transpose found (RED)",
     ]
+    lines.append("(These lines can quote package data: file names, dependency names.)")
     for f in reds:
-        lines.append(f"- **{f.title}**" + (f": {f.detail}" if f.detail else ""))
+        lines.append(f"- **{_data(f.title)}**" + (f": {_data(f.detail)}" if f.detail else ""))
         if f.fix:
-            lines.append(f"  - transpose suggests: {f.fix}")
+            lines.append(f"  - transpose suggests: {_data(f.fix)}")
     if yellows:
         lines += ["", "## Also worth checking (YELLOW)"]
-        lines += [f"- {f.title}" + (f": {f.detail}" if f.detail else "") for f in yellows]
+        lines += [
+            f"- {_data(f.title)}" + (f": {_data(f.detail)}" if f.detail else "") for f in yellows
+        ]
     lines += [
         "",
         "## What I want",
@@ -100,9 +105,21 @@ def fix_prompt(pkg: Package, report: Report, source: Path | None = None) -> str:
 def write_fix_prompt(
     pkg: Package, report: Report, out_dir: Path, source: Path | None = None
 ) -> Path:
+    """Written to a private temp file, then renamed into place: never through a
+    symlink at the destination, and never over the source package."""
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / prompt_file_name(pkg, report)
-    path.write_text(fix_prompt(pkg, report, source), encoding="utf-8")
+    if source is not None and path.resolve() == source.resolve():
+        raise TransposeError(f"{path} would overwrite the source package")
+    fd, tmp = tempfile.mkstemp(prefix=".transpose-", suffix=".md", dir=out_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(fix_prompt(pkg, report, source))
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
     return path
 
 

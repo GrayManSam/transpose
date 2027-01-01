@@ -138,6 +138,11 @@ Acceptance:
    (`sudo apt install ./x.deb`, `sudo dnf install ./x.rpm`, `sudo zypper install ./x.rpm`,
    `sudo pacman -U x.pkg.tar.zst`, `sudo apk add --allow-untrusted x.apk`,
    `tar xf … && sudo ./install.sh`). Nothing is ever installed by the wizard.
+   The tarball's install.sh records what it installed in `PREFIX/var/lib/transpose/<id>.files`
+   (owned by the installing user; config files with a SHA-256 so edits survive); uninstall.sh
+   trusts only that record, never files in the unpacked bundle, and both scripts refuse paths
+   whose folders resolve outside PREFIX. Shell scripts cannot rule out a race with someone who
+   can write inside PREFIX during the install; extract and install as the same trusted user.
 7. Matches the First Chair / Boxseat family look (calm dark theme, same key hints).
 8. Pilot tests drive the whole flow with the tarball format and the error paths.
 

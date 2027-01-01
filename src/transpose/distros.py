@@ -129,11 +129,18 @@ def _match_os_release(fields: dict[str, str]) -> Distro | None:
     version = fields.get("VERSION_ID", "")
     nums = version.split(".")
     versions = [version, ".".join(nums[:2]), nums[0]] if version else []
-    names = [ident, aliases.get(ident, "")]
-    for name in [n for n in names if n] + like:
-        for v in versions:
-            if f"{name}:{v}" in known:
-                return get(f"{name}:{v}")
+
+    def by_version(names: list[str]) -> Distro | None:
+        for name in names:
+            for v in versions:
+                if name and f"{name}:{v}" in known:
+                    return get(f"{name}:{v}")
+        return None
+
+    # strongest evidence first: the distro itself, its declared base, then relatives
+    found = by_version([ident, aliases.get(ident, "")])
+    if found:
+        return found
     platform = fields.get("PLATFORM_ID", "")  # "platform:el9" on RHEL rebuilds
     if platform.startswith("platform:el") and f"rhel:{platform[11:]}" in known:
         return get(f"rhel:{platform[11:]}")
@@ -142,6 +149,9 @@ def _match_os_release(fields: dict[str, str]) -> Distro | None:
         for key, entry in known.items():
             if entry.get("codename") == codename:
                 return get(key)
+    found = by_version(like)
+    if found:
+        return found
     for name in (ident, *like):
         if name in data["family_fallbacks"]:
             return get(data["family_fallbacks"][name])

@@ -96,17 +96,22 @@ def prepare(path: Path, to: str, *, work_dir: Path | None = None) -> Plan:
     try:
         pkg = reader_for(source_format).read(path, staging / "root")
         pkg.source_format = source_format
-        safety.check_identity(pkg)
-        if not distros.is_known_arch(pkg.arch):
-            pkg.note(f"architecture {pkg.arch!r} is unknown to transpose; check it by hand")
-        for note in safety.privilege_notes(pkg):
-            pkg.note(note)
+        _annotate(pkg)
         mapping = deps.map_relations(pkg, target) if target else []
         report = compat.assess(pkg, target, mapping) if target else None
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
     return Plan(path, source_format, pkg, target, target_format, mapping, report, staging)
+
+
+def _annotate(pkg: Package) -> None:
+    """Identity check plus the notes every reader of this package should see."""
+    safety.check_identity(pkg)
+    if not distros.is_known_arch(pkg.arch):
+        pkg.note(f"architecture {pkg.arch!r} is unknown to transpose; check it by hand")
+    for note in safety.privilege_notes(pkg):
+        pkg.note(note)
 
 
 def inspect(path: Path) -> Package:
@@ -118,7 +123,7 @@ def inspect(path: Path) -> Package:
         fmt = detect(path)
         pkg = reader_for(fmt).read(path, staging / "root")
         pkg.source_format = fmt
-        safety.check_identity(pkg)
+        _annotate(pkg)
         pkg.payload_root = None
         return pkg
     finally:

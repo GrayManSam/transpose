@@ -12,6 +12,7 @@ import os
 import shutil
 import stat
 import tarfile
+import weakref
 import zlib
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -63,18 +64,31 @@ def zstd_compress(data: bytes, level: int = 19) -> bytes:
 ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 
 
+class CorruptArchiveError(TransposeError):
+    """The archive is damaged: bad compressed data, a broken tar header, or
+    data after the end that should not be there."""
+
+
 def _corrupt_errors() -> tuple[type[BaseException], ...]:
     errs: list[type[BaseException]] = [
+        CorruptArchiveError,
         tarfile.TarError,
         EOFError,
         zlib.error,
         lzma.LZMAError,
         gzip.BadGzipFile,
+        RecursionError,  # thousands of nested PAX headers
     ]
     try:
         from compression import zstd  # type: ignore[import-not-found,unused-ignore]
 
         errs.append(zstd.ZstdError)
+    except (ImportError, AttributeError):
+        pass
+    try:
+        import zstandard  # type: ignore[import-not-found,unused-ignore]
+
+        errs.append(zstandard.ZstdError)
     except (ImportError, AttributeError):
         pass
     return tuple(errs)
@@ -103,19 +117,48 @@ class _LimitedReader(io.RawIOBase):
     the stream (not the members) also bounds PAX/GNU extended headers, which
     tarfile parses before any per-entry budget can look at them."""
 
+    TAIL = 1024**2  # enough to look back past tarfile's and the buffer's read-ahead
+
     def __init__(self, inner: ByteSource, limit: int) -> None:
         self.inner, self.limit, self.seen = inner, limit, 0
+        self.tail = bytearray()  # the last TAIL bytes handed out
 
     def readable(self) -> bool:
         return True
 
     def readinto(self, buf: bytearray | memoryview) -> int:  # type: ignore[override]
-        data = self.inner.read(len(buf))
+        try:
+            data = self.inner.read(len(buf))
+        except OSError as e:  # bz2 "Invalid data stream", bad gzip header, ...
+            raise CorruptArchiveError(f"damaged compressed data ({e})") from e
         self.seen += len(data)
         if self.seen > self.limit:
             raise UnsafePackageError(f"decompresses to more than {self.limit} bytes; refusing")
+        self.tail += data
+        del self.tail[: -self.TAIL]
         buf[: len(data)] = data
         return len(data)
+
+
+_LIMITED: weakref.WeakKeyDictionary[tarfile.TarFile, _LimitedReader] = weakref.WeakKeyDictionary()
+
+
+def verify_end(tar: tarfile.TarFile) -> None:
+    """After iterating a tar from open_tar_limited: everything from the end of
+    the last member to the end of the stream must be zero padding, and the
+    compressed stream must end cleanly (its checksum is checked on the way).
+    tarfile alone stops quietly at a broken header or a truncated stream."""
+    reader = _LIMITED.get(tar)
+    if reader is None:
+        return
+    back = reader.seen - tar.offset
+    if back < 0 or back > len(reader.tail):
+        raise CorruptArchiveError("cannot check the end of the archive")
+    if bytes(reader.tail[len(reader.tail) - back :]).strip(b"\0"):
+        raise CorruptArchiveError("damaged tar header or extra data after the last member")
+    while chunk := reader.read(1024**2):
+        if chunk.strip(b"\0"):
+            raise CorruptArchiveError("extra data after the end of the tar")
 
 
 def decompressed(fileobj: IO[bytes]) -> ByteSource:
@@ -138,8 +181,18 @@ def open_tar_limited(
 ) -> tarfile.TarFile:
     """Open any-compression tar as a *stream* (members in order) with a hard
     cap on decompressed bytes. Prefer this for untrusted input."""
-    stream = io.BufferedReader(_LimitedReader(decompressed(fileobj), max_bytes))
-    return tarfile.open(fileobj=stream, mode="r|")
+    reader = _LimitedReader(decompressed(fileobj), max_bytes)
+    tar = tarfile.open(fileobj=io.BufferedReader(reader), mode="r|")  # noqa: SIM115 (caller closes)
+    _LIMITED[tar] = reader
+    return tar
+
+
+_TAR_MAGICS = (b"\x1f\x8b", b"\xfd7zXZ\x00", b"BZh", ZSTD_MAGIC)
+
+
+def looks_like_tar(head: bytes) -> bool:
+    """Cheap, bounded check on the first bytes: compressed, or a ustar header."""
+    return head.startswith(_TAR_MAGICS) or head[257:262] == b"ustar"
 
 
 # ── staging ──────────────────────────────────────────────────────────────────
@@ -185,6 +238,7 @@ def stage_members(
             entries[ipath] = _stage_one(tar, m, ipath, root, dest, budget)
         except (FileExistsError, NotADirectoryError, IsADirectoryError, RuntimeError) as e:
             raise UnsafePackageError(f"{ipath!r} conflicts with an earlier entry ({e})") from e
+    verify_end(tar)
     return list(entries.values())
 
 

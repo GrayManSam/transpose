@@ -21,6 +21,14 @@ if shutil.which("busybox"):
     SHELLS.append("busybox sh")
 
 
+def test_required_shells_are_present() -> None:
+    """CI sets TRANSPOSE_REQUIRE_SHELLS so a missing dash or busybox fails
+    loudly instead of silently shrinking the matrix."""
+    want = os.environ.get("TRANSPOSE_REQUIRE_SHELLS", "").split()
+    have = {s.split()[0] for s in SHELLS}
+    assert not [s for s in want if s not in have], f"missing shells: {want} vs {sorted(have)}"
+
+
 def _unpack(pkg: Package, tmp: Path) -> Path:
     out = WRITER.write(pkg, WriteOptions(out_dir=tmp / "dist"))
     with tarfile.open(out) as t:

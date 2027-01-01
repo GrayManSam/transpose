@@ -1,0 +1,30 @@
+{
+  "schema_version": 2,
+  "run_id": "b61b4525-1a9c-47a3-88fc-b9054e741a19",
+  "pattern": "single",
+  "task": "Reply with the single word OK.",
+  "provider": "grok",
+  "status": "failed",
+  "stage": "answer",
+  "stage_outputs": {},
+  "usage": {
+    "provenance": "unknown",
+    "input_tokens": null,
+    "output_tokens": null
+  },
+  "session": "s-d03f714bd846",
+  "stages": {},
+  "roster": [
+    {
+      "provider": "grok",
+      "profile": "freemyid",
+      "roles": [
+        "lead"
+      ]
+    }
+  ],
+  "exhausted": [],
+  "attempted": 1,
+  "workspace": null,
+  "error": "authorization_failed"
+}

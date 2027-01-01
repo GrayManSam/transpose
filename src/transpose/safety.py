@@ -152,8 +152,10 @@ def check_identity(pkg: Package) -> None:
         raise UnsafePackageError(f"refusing script interpreter {pkg.scripts.interpreter!r}")
 
 
-_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
-_CONTROL_MULTI = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")  # \t and \n allowed
+# C0 and C1 controls, Unicode line/paragraph separators and bidi overrides
+_UNSAFE = "\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069"
+_CONTROL = re.compile(f"[\x00-\x1f{_UNSAFE}]")
+_CONTROL_MULTI = re.compile(f"[\x00-\x08\x0b-\x1f{_UNSAFE}]")  # \t and \n allowed
 _INTERPRETER = re.compile(r"/[A-Za-z0-9/._+-]{1,127}")
 
 
